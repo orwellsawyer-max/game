@@ -1,0 +1,8 @@
+{
+  "name": "ben and my game but better bc ben is dumb",
+  "description": "Tactical 3D First-Person Shooter built with Three.js, procedural PBR weaponry, multi-sector arenas, and Web Audio synthesis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

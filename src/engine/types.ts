@@ -1,62 +1,15 @@
-export type GameScreen = 'menu' | 'campaign_hub' | 'playing' | 'paused' | 'victory' | 'gameover';
+export type GameScreen = 'menu' | 'war20_hub' | 'playing' | 'paused' | 'victory' | 'gameover';
 
-export type GameMode = 'campaign' | 'survival' | 'range' | 'duel' | 'open_world';
+export type GameMode = 'campaign' | 'survival' | 'range' | 'duel' | 'war20';
 
 export type DifficultyId = 'operative' | 'veteran' | 'nightmare';
 
-export type CampaignAct = 1 | 2 | 3;
+export type DuelDifficultyId = 'recruit' | 'operative' | 'veteran' | 'ace' | 'apex';
 
-export type OpenWorldRegionId =
-  | 'harbor_docks'
-  | 'midtown_strip'
-  | 'downtown_core'
-  | 'eastside_precinct'
-  | 'hillcrest_heights'
-  | 'industrial_yards';
+export type War20ClassId = 'sniper' | 'shotgunner' | 'rifleman' | 'smg' | 'heavy';
 
-export type StorySpeakerId =
-  | 'nadia'
-  | 'sal'
-  | 'tariq'
-  | 'dante'
-  | 'mercer'
-  | 'midas'
-  | 'clerk'
-  | 'police'
-  | 'civilian'
-  | 'player';
-
-export type CityVehicleKind =
-  | 'sedan'
-  | 'sports'
-  | 'taxi'
-  | 'bus'
-  | 'suv'
-  | 'police';
-
-export type CityNpcRole =
-  | 'civilian'
-  | 'clerk'
-  | 'homeowner'
-  | 'gang'
-  | 'cop'
-  | 'swat'
-  | 'contact';
-
-export type CityInteriorKind =
-  | 'gun_shop'
-  | 'petrol_mart'
-  | 'safehouse'
-  | 'diner_fence'
-  | 'suburban_house'
-  | 'pawn_shop'
-  | 'cafe'
-  | 'bank'
-  | 'club'
-  | 'chop_shop'
-  | 'precinct'
-  | 'warehouse'
-  | 'tower_lobby';
+export type HotbarSlotItem = 'gun0' | 'gun1' | 'gun2' | 'grenade' | 'knife';
+export type ActiveHotbarKind = 'weapon' | 'grenade' | 'knife';
 
 export type RivalPersonaId = 'kraken' | 'valkyrie' | 'reaper';
 
@@ -74,7 +27,111 @@ export type WeaponId =
   | 'shotgun'
   | 'railgun'
   | 'smg'
-  | 'revolver';
+  | 'revolver'
+  | 'sniper'
+  // Assault Rifles & Bullpups
+  | 'ar_ak'
+  | 'ar_scar'
+  | 'ar_m4'
+  | 'ar_famas'
+  | 'ar_aug'
+  | 'ar_asval'
+  // SMGs & PDWs
+  | 'smg_mp5'
+  | 'smg_p90'
+  | 'smg_ump'
+  | 'smg_mp7'
+  | 'smg_bizon'
+  // Shotguns
+  | 'sg_spas'
+  | 'sg_db'
+  | 'sg_saiga'
+  // DMRs & Snipers
+  | 'dmr_mk14'
+  | 'dmr_svd'
+  | 'snp_awp'
+  | 'snp_barrett'
+  | 'snp_kar'
+  // LMGs & Heavy
+  | 'lmg_m249'
+  | 'lmg_rpk'
+  | 'lmg_minigun'
+  // Sidearms & Specials
+  | 'pistol_deagle'
+  | 'pistol_glock'
+  | 'pistol_usp'
+  | 'pistol_57'
+  | 'lnch_rpg';
+
+export type WeaponArchetype =
+  | 'carbine'
+  | 'ak'
+  | 'bullpup'
+  | 'smg'
+  | 'p90'
+  | 'pump_shotgun'
+  | 'mag_shotgun'
+  | 'double_barrel'
+  | 'dmr'
+  | 'sniper'
+  | 'lmg'
+  | 'minigun'
+  | 'railgun'
+  | 'pistol'
+  | 'revolver'
+  | 'launcher';
+
+export type AttachmentSlot = 'optic' | 'muzzle' | 'underbarrel' | 'magazine';
+
+export type AttachmentId =
+  | 'opt_iron'
+  | 'opt_red_dot'
+  | 'opt_holo'
+  | 'opt_acog_4x'
+  | 'opt_sniper_8x'
+  | 'opt_thermal_12x'
+  | 'muz_std'
+  | 'muz_silencer'
+  | 'muz_compensator'
+  | 'muz_heavy_barrel'
+  | 'ub_none'
+  | 'ub_vert_grip'
+  | 'ub_angled_grip'
+  | 'ub_tac_laser'
+  | 'mag_std'
+  | 'mag_ext'
+  | 'mag_fast';
+
+export type EquippedAttachments = Record<AttachmentSlot, AttachmentId>;
+
+export type ScopeOverlayMode = 'none' | 'acog' | 'sniper' | 'thermal';
+
+export interface AttachmentDef {
+  id: AttachmentId;
+  slot: AttachmentSlot;
+  name: string;
+  shortName: string;
+  price: number;
+  description: string;
+  statSummary: string;
+  damageMult: number;
+  rangeMult: number;
+  recoilMult: number;
+  spreadMult: number;
+  magMult: number;
+  reloadMult: number;
+  drawMult: number;
+  adsFovOverride?: number;
+  scopeMode?: ScopeOverlayMode;
+  isSuppressed?: boolean;
+  hasLaser?: boolean;
+}
+
+export type War20WeaponCategory = 'AR' | 'SMG' | 'SHOTGUN' | 'SNIPER' | 'HEAVY' | 'SIDEARM';
+
+export type War20SupportId = 'uav' | 'airstrike' | 'supply' | 'overdrive';
+export type War20SquadOrder = 'advance' | 'follow' | 'hold';
+export type War20SectorId = 'alpha' | 'bravo' | 'charlie';
 
 export type GrenadeId = 'frag' | 'emp' | 'thermite';
 
@@ -113,10 +170,19 @@ export type KeybindAction =
   | 'sprint'
   | 'slide'
   | 'dash'
+  | 'fire'
+  | 'ads'
   | 'reload'
   | 'grenade'
   | 'cycleGrenade'
+  | 'interact'
   | 'inspect'
+  | 'shop'
+  | 'slot1'
+  | 'slot2'
+  | 'slot3'
+  | 'slot4'
+  | 'slot5'
   | 'pause';
 
 export type KeybindsConfig = Record<KeybindAction, string>;
@@ -139,6 +205,25 @@ export interface DifficultyConfig {
   pickupHealMultiplier: number;
   scoreMultiplier: number;
   creditMultiplier: number;
+}
+
+export interface DuelDifficultyConfig {
+  id: DuelDifficultyId;
+  label: string;
+  tagline: string;
+  description: string;
+  hpMultiplier: number;
+  damageMultiplier: number;
+  speedMultiplier: number;
+  accuracyMultiplier: number;
+  reactionSec: number;
+  slideFrequency: number;
+  dashFrequency: number;
+  grenadeCooldownSec: number;
+  weaponSwitchSkill: number;
+  scoreMultiplier: number;
+  creditMultiplier: number;
+  accentHex: string;
 }
 
 export interface WeaponBallistics {
@@ -192,6 +277,7 @@ export interface WeaponVisualConfig {
 export interface WeaponDefinition {
   id: WeaponId;
   slot: number;
+  archetype?: WeaponArchetype;
   name: string;
   code: string;
   category: string;
@@ -200,6 +286,7 @@ export interface WeaponDefinition {
   ballistics: WeaponBallistics;
   handling: WeaponHandling;
   visual: WeaponVisualConfig;
+  defaultAttachments?: EquippedAttachments;
 }
 
 export interface WeaponRuntimeState {
@@ -244,7 +331,12 @@ export type SuitUpgradeStat =
   | 'shieldCap'
   | 'slideThrusters'
   | 'dashCapacitor'
-  | 'ordnanceBelt';
+  | 'ordnanceBelt'
+  | 'knifeMastery'
+  | 'sprintAgility'
+  | 'scavengerTech'
+  | 'vampiricCore'
+  | 'critOptics';
 
 export interface SuitUpgradeLevels {
   armorHp: number;
@@ -252,6 +344,11 @@ export interface SuitUpgradeLevels {
   slideThrusters: number;
   dashCapacitor: number;
   ordnanceBelt: number;
+  knifeMastery: number;
+  sprintAgility: number;
+  scavengerTech: number;
+  vampiricCore: number;
+  critOptics: number;
 }
 
 export interface UpgradeCatalogEntry {
@@ -460,12 +557,12 @@ export interface GameSettings {
 export interface KillFeedItem {
   id: number;
   killerName: string;
-  killerTeam: 'player' | 'hostile' | 'environment';
+  killerTeam: 'player' | 'ally' | 'hostile' | 'environment';
   victimName: string;
-  victimTeam: 'player' | 'hostile';
+  victimTeam: 'player' | 'ally' | 'hostile';
   weaponId: WeaponId;
   weaponName: string;
-  sourceKind: 'weapon' | 'grenade' | 'barrel' | 'vehicle';
+  sourceKind: 'weapon' | 'grenade' | 'barrel' | 'knife';
   grenadeId?: GrenadeId;
   enemyName: string;
   isHeadshot: boolean;
@@ -513,7 +610,7 @@ export interface FloatingDamageNumber {
 export interface RadarBlip {
   x: number;
   z: number;
-  kind: 'enemy' | 'boss' | 'pickup' | 'barrel' | 'grenade' | 'mission' | 'waypoint' | 'vehicle' | 'rival' | 'police' | 'shop' | 'npc';
+  kind: 'enemy' | 'ally' | 'boss' | 'pickup' | 'barrel' | 'grenade' | 'knife' | 'rival' | 'waypoint';
   color: string;
   isElevated: boolean;
 }
@@ -573,6 +670,7 @@ export interface MatchStats {
   sectorId: SectorId;
   mode: GameMode;
   difficulty: DifficultyId;
+  duelDifficultyLabel?: string;
   modifierId: ArenaModifierId;
   score: number;
   creditsEarned: number;
@@ -592,6 +690,14 @@ export interface MatchStats {
     playerWins: number;
     rivalWins: number;
     roundsToWin: number;
+    difficultyLabel?: string;
+  };
+  war20Summary?: {
+    blueTickets: number;
+    redTickets: number;
+    blueKills: number;
+    redKills: number;
+    equippedWeaponId: WeaponId;
   };
   breakdown?: MatchBreakdown;
 }
@@ -639,6 +745,11 @@ export interface CareerRecord {
   weaponUpgrades: Record<WeaponId, WeaponUpgradeLevels>;
   suitUpgrades: SuitUpgradeLevels;
   weaponMastery: Record<WeaponId, WeaponMasteryEntry>;
+  unlockedWeapons: WeaponId[];
+  selectedLoadoutGuns: [WeaponId, WeaponId, WeaponId];
+  hotbarOrder: HotbarSlotItem[];
+  unlockedAttachments: Partial<Record<WeaponId, AttachmentId[]>>;
+  equippedAttachments: Partial<Record<WeaponId, EquippedAttachments>>;
 }
 
 export interface ActiveBossHud {
@@ -647,236 +758,6 @@ export interface ActiveBossHud {
   maxHp: number;
   shield: number;
   maxShield: number;
-}
-
-export interface StoryCharacterProfile {
-  id: StorySpeakerId;
-  callsign: string;
-  fullName: string;
-  role: string;
-  accentColor: string;
-  voicePitch: number;
-  voiceRate: number;
-  voiceGenderHint?: 'female' | 'male';
-  voiceVariant?: number;
-}
-
-export interface DialogueLine {
-  id: string;
-  speakerId: StorySpeakerId;
-  speakerDisplayName?: string;
-  text: string;
-  durationSec: number;
-  urgent?: boolean;
-  speakerWorldPos?: Vec3Tuple;
-  voicePitchOverride?: number;
-  voiceRateOverride?: number;
-}
-
-export interface CutsceneKeyframe {
-  pos: Vec3Tuple;
-  lookAt: Vec3Tuple;
-  fov?: number;
-  duration: number;
-}
-
-export interface CutsceneScript {
-  id: string;
-  title: string;
-  locationLabel: string;
-  keyframes: CutsceneKeyframe[];
-  dialogue: DialogueLine[];
-}
-
-export interface DialogueChoiceOption {
-  id: string;
-  label: string;
-  description: string;
-  tone: 'stealth' | 'negotiate' | 'aggressive';
-  cashCost?: number;
-  cashReward?: number;
-  wantedDelta?: number;
-  repDelta?: number;
-  outcomeLine: DialogueLine;
-  spawnHostiles?: boolean;
-  advanceStage?: boolean;
-  storyFlag?: string;
-}
-
-export interface ActiveChoicePrompt {
-  id: string;
-  title: string;
-  speakerName: string;
-  speakerRole: string;
-  accentColor: string;
-  promptText: string;
-  options: DialogueChoiceOption[];
-}
-
-export interface ShopItemDef {
-  id: string;
-  name: string;
-  category: 'weapon' | 'ammo' | 'armor' | 'health' | 'grenade';
-  description: string;
-  price: number;
-  weaponId?: WeaponId;
-  amount?: number;
-}
-
-export interface ActiveShopState {
-  interiorId: string;
-  shopName: string;
-  keeperName: string;
-  kind:
-    | 'gun_shop'
-    | 'petrol_mart'
-    | 'diner_fence'
-    | 'safehouse'
-    | 'pawn_shop'
-    | 'cafe'
-    | 'chop_shop'
-    | 'precinct'
-    | 'club';
-  canRob: boolean;
-  alreadyRobbed: boolean;
-  items: ShopItemDef[];
-}
-
-export interface DoorDef {
-  id: string;
-  hingeX: number;
-  hingeY: number;
-  hingeZ: number;
-  width: number;
-  height: number;
-  thickness: number;
-  closedYaw: number;
-  openYawDelta: number;
-  color: number;
-  hasWindow?: boolean;
-  interiorId: string;
-}
-
-export interface CityInteriorDef {
-  id: string;
-  name: string;
-  subtitle: string;
-  kind: CityInteriorKind;
-  regionId: OpenWorldRegionId;
-  center: Vec3Tuple;
-  width: number;
-  depth: number;
-  height: number;
-  door: DoorDef;
-  keeperName?: string;
-  keeperPos?: Vec3Tuple;
-  registerPos?: Vec3Tuple;
-  safePos?: Vec3Tuple;
-  safeLootCash?: number;
-  mapX: number;
-  mapY: number;
-  accentHex: string;
-}
-
-export interface FuelPumpDef {
-  id: string;
-  x: number;
-  y: number;
-  z: number;
-}
-
-export type MissionStageType =
-  | 'travel_to'
-  | 'eliminate_squad'
-  | 'hack_terminal'
-  | 'hold_zone'
-  | 'intercept_convoy'
-  | 'eliminate_hvt'
-  | 'choice_encounter'
-  | 'extract';
-
-export interface MissionStageDef {
-  id: string;
-  title: string;
-  instruction: string;
-  type: MissionStageType;
-  targetPos: Vec3Tuple;
-  radius: number;
-  holdSeconds?: number;
-  choicePrompt?: ActiveChoicePrompt;
-  enemies?: {
-    type: EnemyTypeId;
-    count: number;
-    spread?: number;
-    hvtName?: string;
-  }[];
-  commsOnStart?: DialogueLine[];
-  commsOnComplete?: DialogueLine[];
-}
-
-export interface OpenWorldMissionDef {
-  id: string;
-  act: CampaignAct;
-  order: number;
-  kind: 'story' | 'side_contract' | 'outpost';
-  title: string;
-  codename: string;
-  regionId: OpenWorldRegionId;
-  giverId: StorySpeakerId;
-  summary: string;
-  purposeNote: string;
-  estimatedMinutes: number;
-  prereqMissionIds: string[];
-  startBeaconPos: Vec3Tuple;
-  rewardCredits: number;
-  liberatesRegion?: boolean;
-  introCutscene: CutsceneScript;
-  outroCutscene: CutsceneScript;
-  stages: MissionStageDef[];
-}
-
-export interface OpenWorldRegionDef {
-  id: OpenWorldRegionId;
-  name: string;
-  subtitle: string;
-  description: string;
-  center: Vec3Tuple;
-  radius: number;
-  mapX: number;
-  mapY: number;
-  fastTravelPos: Vec3Tuple;
-  accentHex: string;
-  startsFriendly?: boolean;
-}
-
-export interface OpenWorldIntelDef {
-  id: string;
-  title: string;
-  regionId: OpenWorldRegionId;
-  loreText: string;
-  pos: Vec3Tuple;
-  creditReward: number;
-}
-
-export interface CampaignSaveSlot {
-  slotId: 1 | 2 | 3;
-  exists: boolean;
-  callsign: string;
-  updatedAt: number;
-  playtimeSeconds: number;
-  difficulty: DifficultyId;
-  credits: number;
-  streetRep: number;
-  ownedWeapons: WeaponId[];
-  storyFlags: Record<string, string>;
-  robbedLocationIds: string[];
-  playerPos: { x: number; y: number; z: number; yaw: number };
-  completedMissionIds: string[];
-  liberatedRegions: OpenWorldRegionId[];
-  unlockedFastTravelRegions: OpenWorldRegionId[];
-  collectedIntelIds: string[];
-  activeMissionId: string | null;
-  activeStageIndex: number;
 }
 
 export interface RivalPersonaDef {
@@ -893,29 +774,18 @@ export interface RivalPersonaDef {
   accentHex: string;
 }
 
-export type ActiveInteractionType =
-  | 'vehicle'
-  | 'mission_beacon'
-  | 'intel'
-  | 'hack_terminal'
-  | 'door'
-  | 'shop'
-  | 'fuel_pump'
-  | 'safe'
-  | 'atm'
-  | 'vending'
-  | 'npc';
-
 export type DuelRoundPhase = 'intro' | 'fighting' | 'round_end' | 'match_end';
 
 export interface DuelHudState {
   rivalName: string;
   rivalTitle: string;
+  difficultyLabel: string;
   rivalWeaponId: WeaponId;
   rivalHp: number;
   rivalMaxHp: number;
   rivalShield: number;
   rivalMaxShield: number;
+  rivalIsSliding: boolean;
   playerWins: number;
   rivalWins: number;
   roundsToWin: number;
@@ -925,77 +795,75 @@ export interface DuelHudState {
   lastRoundWinner: 'player' | 'rival' | null;
 }
 
-export interface ActiveDialogueHud {
-  speakerId: StorySpeakerId;
-  callsign: string;
-  role: string;
-  accentColor: string;
-  text: string;
+export interface War20ShopWeaponItem {
+  weaponId: WeaponId;
+  category: War20WeaponCategory;
+  price: number;
+  roleBadge: string;
+  tagline: string;
 }
 
-export interface SpeechBubbleHud {
-  speakerName: string;
-  text: string;
-  accentColor: string;
-  screenX: number;
-  screenY: number;
-  inFront: boolean;
+export interface War20SupportDef {
+  id: War20SupportId;
+  keyHint: string;
+  name: string;
+  price: number;
+  description: string;
+  accentHex: string;
 }
 
-export interface WantedHudState {
-  stars: number; // 0..5
-  policeMode: 'none' | 'arresting' | 'lethal' | 'searching';
-  arrestProgress: number; // 0..1
-  searchTimerRatio: number; // 0..1
+export interface War20SectorStatus {
+  id: War20SectorId;
+  code: string;
+  name: string;
+  owner: 'blue' | 'red' | 'neutral';
+  progress: number; // -100 (red) to +100 (blue)
+  x: number;
+  z: number;
 }
 
-export interface ActiveCutsceneHud {
+export interface War20ContractStatus {
+  id: string;
   title: string;
-  locationLabel: string;
+  description: string;
   progress: number;
-  dialogue: ActiveDialogueHud | null;
+  target: number;
+  rewardCash: number;
 }
 
-export interface ScreenWaypointHud {
+export interface War20HudState {
+  blueAlive: number;
+  redAlive: number;
+  blueTickets: number;
+  redTickets: number;
+  maxTickets: number;
+  warCash: number;
+  equippedWeaponId: WeaponId;
+  shopOpen: boolean;
+  playerRespawnTimer: number;
+  blueKills: number;
+  redKills: number;
+  sectorObjectiveLabel: string;
+  classCountsBlue: Record<War20ClassId, number>;
+  classCountsRed: Record<War20ClassId, number>;
+  sectors: War20SectorStatus[];
+  activeContract: War20ContractStatus | null;
+  squadOrder: War20SquadOrder;
+  uavRemaining: number;
+  airstrikeCooldown: number;
+  isSuppressedWeapon: boolean;
+}
+
+export interface HotbarSlotHud {
+  slotIndex: number;
+  item: HotbarSlotItem;
+  kind: ActiveHotbarKind;
+  weaponId?: WeaponId;
   label: string;
-  sublabel?: string;
-  screenX: number;
-  screenY: number;
-  distanceM: number;
-  color: string;
-  inFront: boolean;
-}
-
-export interface OpenWorldHudState {
-  regionName: string;
-  isFriendlyZone: boolean;
-  cash: number;
-  streetRep: number;
-  wanted: WantedHudState;
-  activeMissionId: string | null;
-  activeMissionTitle: string | null;
-  activeMissionKind: 'story' | 'side_contract' | 'outpost' | null;
-  stageTitle: string | null;
-  stageInstruction: string | null;
-  stageProgressRatio: number | null;
-  stageProgressLabel: string | null;
-  waypointLabel: string | null;
-  waypointDistanceM: number | null;
-  inVehicle: boolean;
-  vehicleLabel: string | null;
-  vehicleKind: CityVehicleKind | null;
-  vehicleSpeedKph: number;
-  vehicleBoostRatio: number;
-  vehicleFuelRatio: number;
-  completedMissionsCount: number;
-  totalStoryMissionsCount: number;
-  liberatedRegionsCount: number;
-  collectedIntelCount: number;
-  totalIntelCount: number;
-  screenMarkers: ScreenWaypointHud[];
-  speechBubble: SpeechBubbleHud | null;
-  activeChoice: ActiveChoicePrompt | null;
-  activeShop: ActiveShopState | null;
+  sublabel: string;
+  ammoCount: number;
+  maxAmmo: number;
+  isActive: boolean;
 }
 
 export interface HudSnapshot {
@@ -1022,13 +890,20 @@ export interface HudSnapshot {
   chargeProgress: number;
   spinUpProgress: number;
   overdriveRemaining: number;
+  activeHotbarKind: ActiveHotbarKind;
   activeWeaponId: WeaponId;
+  activeScopeMode: ScopeOverlayMode;
+  activeOpticShortName: string;
   weapons: WeaponRuntimeState[];
+  hotbarSlots: HotbarSlotHud[];
   activeGrenadeId: GrenadeId;
   grenadeCount: number;
   maxGrenades: number;
   grenadeRechargeRatio: number;
   isAimingGrenade: boolean;
+  throwingKnifeCount: number;
+  maxThrowingKnives: number;
+  knifeCooldownRatio: number;
   currentSpreadPx: number;
   hitMarkerTimer: number;
   hitMarkerHeadshot: boolean;
@@ -1064,8 +939,6 @@ export interface HudSnapshot {
   floatingDamages: FloatingDamageNumber[];
   activeBoss: ActiveBossHud | null;
   duelState: DuelHudState | null;
-  openWorld: OpenWorldHudState | null;
-  activeDialogue: ActiveDialogueHud | null;
-  cutscene: ActiveCutsceneHud | null;
+  war20: War20HudState | null;
 }
 

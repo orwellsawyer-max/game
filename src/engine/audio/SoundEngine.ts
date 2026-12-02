@@ -1,4 +1,5 @@
-import { GrenadeId, PickupKind, WeaponId } from '../types';
+import { getWeaponArchetype } from '../data/weapons';
+import { GrenadeId, PickupKind, War20SupportId, WeaponId } from '../types';
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -134,25 +135,38 @@ export class SoundEngine {
     this.ambientRunning = false;
   }
 
-  public playWeaponFire(weaponId: WeaponId): void {
+  public playWeaponFire(weaponId: WeaponId, isSuppressed = false): void {
     this.init();
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
 
     const now = this.ctx.currentTime;
+    const arch = getWeaponArchetype(weaponId);
 
-    switch (weaponId) {
-      case 'carbine': {
-        this.triggerNoiseBurst(now, 0.11, 1450, 0.9, 0.36, 'bandpass');
-        this.triggerToneSweep(now, 195, 58, 0.095, 'sawtooth', 0.28);
-        this.triggerToneSweep(now + 0.015, 2200, 900, 0.035, 'triangle', 0.12);
-        break;
-      }
-      case 'shotgun': {
+    if (
+      isSuppressed ||
+      weaponId === 'ar_asval' ||
+      weaponId === 'smg_mp5' ||
+      weaponId === 'pistol_usp'
+    ) {
+      // Crisply damped subsonic suppressor thump + mechanical bolt cycle
+      const isHeavySup = arch === 'sniper' || arch === 'dmr';
+      this.triggerNoiseBurst(now, isHeavySup ? 0.11 : 0.065, isHeavySup ? 2600 : 3200, 1.4, 0.24, 'bandpass');
+      this.triggerToneSweep(now, isHeavySup ? 220 : 280, 62, 0.07, 'triangle', isHeavySup ? 0.26 : 0.18);
+      this.triggerToneSweep(now + 0.018, 1900, 1150, 0.025, 'square', 0.06);
+      return;
+    }
+
+    switch (arch) {
+      case 'pump_shotgun':
+      case 'mag_shotgun':
+      case 'double_barrel': {
         this.triggerNoiseBurst(now, 0.26, 950, 0.6, 0.65, 'lowpass');
         this.triggerNoiseBurst(now, 0.18, 2200, 0.8, 0.32, 'bandpass');
         this.triggerToneSweep(now, 155, 34, 0.22, 'sine', 0.55);
-        this.triggerToneSweep(now + 0.22, 680, 420, 0.04, 'square', 0.09);
-        this.triggerToneSweep(now + 0.31, 520, 820, 0.04, 'square', 0.09);
+        if (arch === 'pump_shotgun') {
+          this.triggerToneSweep(now + 0.22, 680, 420, 0.04, 'square', 0.09);
+          this.triggerToneSweep(now + 0.31, 520, 820, 0.04, 'square', 0.09);
+        }
         break;
       }
       case 'railgun': {
@@ -162,17 +176,60 @@ export class SoundEngine {
         this.triggerToneSweep(now + 0.12, 920, 1800, 0.18, 'sine', 0.12);
         break;
       }
-      case 'smg': {
+      case 'smg':
+      case 'p90': {
         this.triggerNoiseBurst(now, 0.068, 1900, 1.1, 0.28, 'bandpass');
         this.triggerToneSweep(now, 260, 82, 0.055, 'triangle', 0.22);
         break;
       }
+      case 'pistol': {
+        this.triggerNoiseBurst(now, 0.075, 2250, 1.0, 0.3, 'bandpass');
+        this.triggerToneSweep(now, 290, 74, 0.068, 'sawtooth', 0.25);
+        this.triggerToneSweep(now + 0.015, 2400, 1300, 0.025, 'triangle', 0.08);
+        break;
+      }
       case 'revolver': {
-        // Booming .500 magnum cannon + metallic hammer ring
         this.triggerNoiseBurst(now, 0.22, 1150, 0.75, 0.56, 'lowpass');
         this.triggerNoiseBurst(now, 0.14, 2400, 1.0, 0.32, 'bandpass');
         this.triggerToneSweep(now, 240, 42, 0.19, 'sine', 0.48);
         this.triggerToneSweep(now + 0.09, 1450, 1120, 0.04, 'triangle', 0.1);
+        break;
+      }
+      case 'sniper':
+      case 'dmr': {
+        this.triggerNoiseBurst(now, 0.24, 1550, 0.7, 0.62, 'lowpass');
+        this.triggerNoiseBurst(now, 0.14, 3400, 1.1, 0.42, 'highpass');
+        this.triggerToneSweep(now, 290, 38, 0.24, 'sine', 0.56);
+        if (arch === 'sniper') {
+          this.triggerToneSweep(now + 0.32, 920, 620, 0.045, 'square', 0.08);
+          this.triggerToneSweep(now + 0.46, 660, 1080, 0.045, 'square', 0.08);
+        }
+        break;
+      }
+      case 'lmg':
+      case 'minigun': {
+        this.triggerNoiseBurst(now, 0.095, 1320, 0.85, 0.38, 'bandpass');
+        this.triggerToneSweep(now, 175, 52, 0.09, 'sawtooth', 0.31);
+        this.triggerToneSweep(now + 0.01, 1800, 820, 0.028, 'square', 0.08);
+        break;
+      }
+      case 'launcher': {
+        this.triggerNoiseBurst(now, 0.42, 480, 0.6, 0.68, 'lowpass');
+        this.triggerToneSweep(now, 160, 36, 0.36, 'sawtooth', 0.54);
+        this.triggerNoiseBurst(now + 0.05, 0.28, 1600, 1.1, 0.3, 'bandpass');
+        break;
+      }
+      case 'ak': {
+        this.triggerNoiseBurst(now, 0.125, 1280, 0.8, 0.4, 'bandpass');
+        this.triggerToneSweep(now, 180, 50, 0.11, 'sawtooth', 0.32);
+        this.triggerToneSweep(now + 0.016, 2000, 840, 0.036, 'triangle', 0.11);
+        break;
+      }
+      default: {
+        // carbine / bullpup
+        this.triggerNoiseBurst(now, 0.11, 1450, 0.9, 0.36, 'bandpass');
+        this.triggerToneSweep(now, 195, 58, 0.095, 'sawtooth', 0.28);
+        this.triggerToneSweep(now + 0.015, 2200, 900, 0.035, 'triangle', 0.12);
         break;
       }
     }
@@ -195,17 +252,84 @@ export class SoundEngine {
     this.triggerToneSweep(now, 1100, 620, 0.025, 'square', 0.1);
   }
 
-  public playReloadStart(weaponId: WeaponId): void {
+  public playReloadStart(weaponId: WeaponId, durationSec = 1.6, isEmpty = true): void {
     this.init();
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    this.triggerToneSweep(now, 740, 410, 0.045, 'triangle', 0.14);
-    this.triggerNoiseBurst(now + 0.04, 0.05, 2400, 1.8, 0.08, 'bandpass');
-    if (weaponId === 'shotgun') {
-      this.triggerToneSweep(now + 0.18, 480, 320, 0.06, 'square', 0.1);
+    const arch = getWeaponArchetype(weaponId);
+    const d = Math.max(0.5, durationSec);
+
+    if (arch === 'pump_shotgun') {
+      const loopEnd = isEmpty ? 0.7 : 0.86;
+      const shellTimes = [0.22, 0.44, 0.65].map((r) => now + d * (0.14 + (loopEnd - 0.14) * r));
+      for (const st of shellTimes) {
+        this.triggerToneSweep(st, 640, 940, 0.04, 'triangle', 0.13);
+        this.triggerNoiseBurst(st + 0.015, 0.045, 2200, 1.8, 0.09, 'bandpass');
+      }
+      if (isEmpty) {
+        this.triggerNoiseBurst(now + d * 0.74, 0.08, 1700, 1.4, 0.14, 'bandpass');
+        this.triggerToneSweep(now + d * 0.76, 480, 320, 0.06, 'square', 0.14);
+        this.triggerToneSweep(now + d * 0.85, 360, 680, 0.055, 'square', 0.15);
+      }
+      return;
     }
-    if (weaponId === 'revolver') {
-      this.triggerToneSweep(now + 0.08, 1200, 880, 0.045, 'triangle', 0.12);
+
+    if (arch === 'double_barrel') {
+      // Thumb lever click -> break hinge pop -> twin hull eject clatter -> crisp snap shut
+      this.triggerToneSweep(now + d * 0.06, 1300, 880, 0.04, 'square', 0.13);
+      this.triggerNoiseBurst(now + d * 0.14, 0.07, 1500, 1.4, 0.12, 'bandpass');
+      this.triggerToneSweep(now + d * 0.25, 520, 740, 0.05, 'triangle', 0.11);
+      this.triggerToneSweep(now + d * 0.56, 480, 780, 0.05, 'triangle', 0.14);
+      this.triggerToneSweep(now + d * 0.68, 520, 860, 0.05, 'triangle', 0.15);
+      this.triggerNoiseBurst(now + d * 0.84, 0.07, 1100, 1.2, 0.18, 'bandpass');
+      this.triggerToneSweep(now + d * 0.85, 280, 140, 0.065, 'triangle', 0.19);
+      return;
+    }
+
+    if (arch === 'revolver') {
+      // Release latch -> ejector rod brass dump -> speedloader click -> cylinder flick shut
+      this.triggerToneSweep(now + d * 0.08, 1320, 920, 0.04, 'triangle', 0.14);
+      this.triggerNoiseBurst(now + d * 0.22, 0.07, 2600, 1.6, 0.1, 'bandpass');
+      this.triggerToneSweep(now + d * 0.58, 720, 1180, 0.05, 'triangle', 0.16);
+      this.triggerToneSweep(now + d * 0.78, 980, 1540, 0.055, 'square', 0.16);
+      return;
+    }
+
+    if (arch === 'lmg') {
+      // Top feed cover unlatch -> belt link click -> drum lock -> feed tray slam
+      this.triggerToneSweep(now + d * 0.08, 920, 620, 0.05, 'square', 0.14);
+      this.triggerNoiseBurst(now + d * 0.22, 0.08, 1800, 1.4, 0.12, 'bandpass');
+      this.triggerToneSweep(now + d * 0.52, 260, 540, 0.08, 'triangle', 0.18);
+      this.triggerNoiseBurst(now + d * 0.68, 0.09, 1300, 1.2, 0.16, 'bandpass');
+      this.triggerToneSweep(now + d * 0.78, 420, 210, 0.07, 'square', 0.17);
+      return;
+    }
+
+    if (arch === 'launcher') {
+      // Rear vent cap unlock -> heavy tube slide -> lock clunk
+      this.triggerNoiseBurst(now + d * 0.1, 0.09, 1200, 1.2, 0.14, 'bandpass');
+      this.triggerToneSweep(now + d * 0.46, 220, 440, 0.12, 'triangle', 0.17);
+      this.triggerToneSweep(now + d * 0.76, 360, 180, 0.08, 'square', 0.17);
+      return;
+    }
+
+    // Standard magazine-fed (AR / AK / SMG / P90 / Sniper / DMR / Pistol / Mag Shotgun / Railgun):
+    // 1. Mag catch click & smooth mag pull out
+    this.triggerToneSweep(now + d * 0.05, 860, 520, 0.04, 'triangle', 0.14);
+    this.triggerNoiseBurst(now + d * 0.08, 0.06, 2300, 1.8, 0.09, 'bandpass');
+    // 2. Empty mag clatter
+    this.triggerToneSweep(now + d * 0.25, 380, 240, 0.045, 'triangle', 0.08);
+    // 3. Fresh magazine upward seat thud + latch lock
+    const insertBeat = isEmpty ? 0.56 : 0.66;
+    this.triggerNoiseBurst(now + d * insertBeat, 0.065, 1450, 1.4, 0.16, 'bandpass');
+    this.triggerToneSweep(now + d * insertBeat, 320, 680, 0.055, 'triangle', 0.17);
+
+    // 4. If empty: charging handle / slide / rotating bolt pull + forward slam!
+    if (isEmpty) {
+      const rackStart = arch === 'sniper' ? 0.70 : 0.75;
+      this.triggerNoiseBurst(now + d * rackStart, 0.05, 2700, 1.6, 0.13, 'bandpass');
+      this.triggerToneSweep(now + d * rackStart, 980, 680, 0.045, 'square', 0.12);
+      this.triggerToneSweep(now + d * (rackStart + 0.08), 640, 1180, 0.045, 'square', 0.14);
     }
   }
 
@@ -213,8 +337,24 @@ export class SoundEngine {
     this.init();
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    this.triggerToneSweep(now, 520, 960, 0.05, 'triangle', 0.16);
-    this.triggerToneSweep(now + 0.09, 1100, 1480, 0.045, 'square', 0.11);
+    this.triggerToneSweep(now, 620, 1080, 0.045, 'triangle', 0.14);
+    this.triggerToneSweep(now + 0.06, 1240, 1580, 0.035, 'square', 0.09);
+  }
+
+  public playSupportCallIn(kind: War20SupportId): void {
+    this.init();
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.triggerNoiseBurst(now, 0.08, 2200, 1.6, 0.14, 'bandpass');
+    if (kind === 'airstrike') {
+      this.triggerToneSweep(now + 0.03, 920, 440, 0.18, 'sawtooth', 0.2);
+      this.triggerToneSweep(now + 0.22, 660, 220, 0.25, 'triangle', 0.18);
+    } else if (kind === 'uav') {
+      this.triggerToneSweep(now + 0.02, 740, 1480, 0.14, 'sine', 0.18);
+      this.triggerToneSweep(now + 0.15, 1480, 1960, 0.16, 'sine', 0.15);
+    } else {
+      this.triggerToneSweep(now + 0.02, 520, 1040, 0.14, 'triangle', 0.18);
+    }
   }
 
   public playWeaponSwitch(): void {
@@ -490,13 +630,6 @@ export class SoundEngine {
     }
   }
 
-  public playVehicleBoost(): void {
-    this.init();
-    if (!this.ctx || !this.sfxGain) return;
-    const now = this.ctx.currentTime;
-    this.triggerToneSweep(now, 110, 320, 0.28, 'sawtooth', 0.16);
-    this.triggerNoiseBurst(now, 0.22, 950, 0.8, 0.18, 'bandpass');
-  }
 
   public playDoorLatch(opening: boolean): void {
     this.init();
@@ -551,6 +684,23 @@ export class SoundEngine {
     this.triggerNoiseBurst(now, 0.07, 1600, 1.2, 0.14, 'bandpass');
     this.triggerToneSweep(now + 0.06, 380, 760, 0.16, 'triangle', 0.16);
   }
+
+  public playKnifeSlash(isThrow = false): void {
+    this.init();
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.triggerNoiseBurst(now, isThrow ? 0.11 : 0.14, isThrow ? 2600 : 1950, 1.4, 0.2, 'bandpass');
+    this.triggerToneSweep(now, isThrow ? 780 : 520, 210, 0.11, 'triangle', 0.1);
+  }
+
+  public playKnifeHit(isKill = false): void {
+    this.init();
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.triggerNoiseBurst(now, 0.08, 1200, 1.1, 0.26, 'lowpass');
+    this.triggerToneSweep(now, isKill ? 320 : 210, 85, 0.12, 'sawtooth', 0.18);
+  }
+
 
   private triggerToneSweep(
     startTime: number,

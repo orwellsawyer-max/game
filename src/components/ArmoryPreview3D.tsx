@@ -1,14 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Flame, RotateCw, Sparkles } from 'lucide-react';
-import { WEAPONS } from '../engine/data/weapons';
+import { Flame, RotateCw, Sparkles, Swords } from 'lucide-react';
+import {
+  ATTACHMENTS,
+  getDefaultAttachmentsForWeapon,
+  WEAPONS,
+} from '../engine/data/weapons';
 import { WeaponViewmodelController } from '../engine/graphics/WeaponModels';
-import { WeaponId, WeaponUpgradeLevels } from '../engine/types';
+import {
+  EquippedAttachments,
+  WeaponId,
+  WeaponUpgradeLevels,
+} from '../engine/types';
 
 interface ArmoryPreview3DProps {
   weaponId: WeaponId;
   weaponUpgrades: Record<WeaponId, WeaponUpgradeLevels>;
+  equippedAttachments?: Partial<EquippedAttachments>;
+  previewMode?: 'weapon' | 'knife';
 }
 
 function detectSoftwareGl(): boolean {
@@ -29,16 +39,21 @@ function detectSoftwareGl(): boolean {
 export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
   weaponId,
   weaponUpgrades,
+  equippedAttachments,
+  previewMode = 'weapon',
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<WeaponViewmodelController | null>(null);
+  const knifeModelRef = useRef<THREE.Group | null>(null);
   const yawRef = useRef(Math.PI * 0.72);
   const pitchRef = useRef(0.14);
   const autoRotateRef = useRef(true);
   const recoilKickRef = useRef(0);
+  const knifeSlashTimerRef = useRef(0);
   const draggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
   const activeWeaponRef = useRef<WeaponId>(weaponId);
+  const previewModeRef = useRef<'weapon' | 'knife'>(previewMode);
 
   const [autoRotate, setAutoRotate] = useState(true);
   const [contextError, setContextError] = useState(false);
@@ -48,13 +63,24 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
   }, [autoRotate]);
 
   useEffect(() => {
+    previewModeRef.current = previewMode;
     activeWeaponRef.current = weaponId;
     const ctrl = controllerRef.current;
+    const knifeGroup = knifeModelRef.current;
     if (ctrl) {
+      ctrl.container.visible = previewMode === 'weapon';
       ctrl.setActiveWeapon(weaponId, true);
       ctrl.applyWeaponUpgrades(weaponUpgrades);
+      const resolvedAtt: EquippedAttachments = {
+        ...getDefaultAttachmentsForWeapon(weaponId),
+        ...(equippedAttachments ?? {}),
+      };
+      ctrl.applyWeaponAttachments(weaponId, resolvedAtt);
     }
-  }, [weaponId, weaponUpgrades]);
+    if (knifeGroup) {
+      knifeGroup.visible = previewMode === 'knife';
+    }
+  }, [weaponId, weaponUpgrades, equippedAttachments, previewMode]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -139,8 +165,20 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
     const controller = new WeaponViewmodelController({ showHands: false });
     controller.setActiveWeapon(activeWeaponRef.current, true);
     controller.applyWeaponUpgrades(weaponUpgrades);
+    controller.applyWeaponAttachments(activeWeaponRef.current, {
+      ...getDefaultAttachmentsForWeapon(activeWeaponRef.current),
+      ...(equippedAttachments ?? {}),
+    });
+    controller.container.visible = previewModeRef.current === 'weapon';
     controllerRef.current = controller;
     pivot.add(controller.container);
+
+    const knifeModel = controller.getKnifeForShowcase();
+    knifeModel.position.set(0, 0.03, 0);
+    knifeModel.rotation.set(0.25, 0.35, -0.42);
+    knifeModel.visible = previewModeRef.current === 'knife';
+    knifeModelRef.current = knifeModel;
+    pivot.add(knifeModel);
 
     let disposed = false;
     let frameId = 0;
@@ -191,28 +229,43 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
       }
       recoilKickRef.current = THREE.MathUtils.damp(recoilKickRef.current, 0, 12, dt);
 
-      const rigModel = controller.getRigForShowcase(activeWeaponRef.current);
-      controller.update(dt, {
-        isAds: false,
-        isSprinting: false,
-        isSliding: false,
-        isAimingGrenade: false,
-        moveSpeedRatio: 0,
-        isGrounded: true,
-        weaponBobEnabled: false,
-        ammoRatio: 1,
-        chargeRatio: 0.7,
-        spinUpRatio: 0,
-      });
+      if (previewModeRef.current === 'knife') {
+        if (knifeSlashTimerRef.current > 0) {
+          knifeSlashTimerRef.current = Math.max(0, knifeSlashTimerRef.current - dt);
+          const p = 1 - knifeSlashTimerRef.current / 0.35;
+          const arc = Math.sin(p * Math.PI);
+          knifeModel.rotation.set(0.25 + arc * 0.85, 0.35 + arc * 1.15, -0.42 - arc * 0.65);
+          knifeModel.position.set(0, 0.03 + arc * 0.05, arc * 0.14);
+        } else {
+          knifeModel.rotation.set(0.25, 0.35, -0.42);
+          knifeModel.position.set(0, 0.03 + Math.sin(now * 0.0022) * 0.014, 0);
+        }
+        accentRingMat.color.setHex(0x22d3ee);
+      } else {
+        const rigModel = controller.getRigForShowcase(activeWeaponRef.current);
+        controller.update(dt, {
+          isAds: false,
+          isSprinting: false,
+          isSliding: false,
+          isAimingGrenade: false,
+          activeItemMode: 'weapon',
+          moveSpeedRatio: 0,
+          isGrounded: true,
+          weaponBobEnabled: false,
+          ammoRatio: 1,
+          chargeRatio: 0.7,
+          spinUpRatio: 0,
+        });
 
-      if (rigModel?.parent) {
-        rigModel.parent.position.set(0, 0.02, 0.14 + recoilKickRef.current);
-        rigModel.parent.rotation.set(0, 0, 0);
+        if (rigModel?.parent) {
+          rigModel.parent.position.set(0, 0.02, 0.14 + recoilKickRef.current);
+          rigModel.parent.rotation.set(0, 0, 0);
+        }
+        accentRingMat.color.setHex(WEAPONS[activeWeaponRef.current].visual.accentColor);
       }
 
       pivot.rotation.y = yawRef.current;
       pivot.rotation.x = pitchRef.current;
-      accentRingMat.color.setHex(WEAPONS[activeWeaponRef.current].visual.accentColor);
 
       renderer.render(scene, camera);
 
@@ -236,6 +289,7 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
       resizeObserver.disconnect();
       controller.dispose();
       controllerRef.current = null;
+      knifeModelRef.current = null;
       baseRingGeo.dispose();
       baseRingMat.dispose();
       accentRingGeo.dispose();
@@ -250,11 +304,26 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
   }, []);
 
   const upg = weaponUpgrades[weaponId];
+  const resolvedAtt: EquippedAttachments = {
+    ...getDefaultAttachmentsForWeapon(weaponId),
+    ...(equippedAttachments ?? {}),
+  };
   const parts: string[] = [];
-  if (upg.damage >= 2) parts.push('Overclock');
-  if (upg.capacity >= 2) parts.push('Ext Mag');
-  if (upg.handling >= 2) parts.push('Optic');
-  if (upg.stability >= 2) parts.push('Brake');
+  if (previewMode === 'knife') {
+    parts.push('M9 Karambit Clip-Point', 'Cryo Fuller', 'Tungsten Pommel');
+  } else {
+    parts.push(ATTACHMENTS[resolvedAtt.optic]?.shortName ?? 'IRON');
+    if (resolvedAtt.muzzle !== 'muz_std') {
+      parts.push(ATTACHMENTS[resolvedAtt.muzzle]?.shortName ?? 'MUZZLE');
+    }
+    if (resolvedAtt.underbarrel !== 'ub_none') {
+      parts.push(ATTACHMENTS[resolvedAtt.underbarrel]?.shortName ?? 'GRIP');
+    }
+    if (resolvedAtt.magazine !== 'mag_std') {
+      parts.push(ATTACHMENTS[resolvedAtt.magazine]?.shortName ?? 'MAG');
+    }
+    if (upg.damage >= 2) parts.push('Overclock');
+  }
 
   return (
     <div className="rivals-panel rounded-xl overflow-hidden flex flex-col">
@@ -289,29 +358,44 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
         )}
 
         <div className="absolute top-3 left-3.5 text-xs font-medium text-slate-400 pointer-events-none">
-          Drag to rotate
+          Drag to rotate · {previewMode === 'knife' ? 'K-TAC Combat Knife' : WEAPONS[weaponId].code}
         </div>
 
         <div className="absolute bottom-3 right-3 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              controllerRef.current?.triggerFire();
-              recoilKickRef.current = 0.055;
-            }}
-            className="rivals-btn px-3 py-1.5 rounded-lg bg-[#1D2538] hover:bg-[#27324B] border-2 border-[#32405D] border-b-[3px] text-xs font-bold text-[#FF3B5C] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Flame className="w-3.5 h-3.5" />
-            Fire
-          </button>
-          <button
-            type="button"
-            onClick={() => controllerRef.current?.triggerInspect()}
-            className="rivals-btn px-3 py-1.5 rounded-lg bg-[#1D2538] hover:bg-[#27324B] border-2 border-[#32405D] border-b-[3px] text-xs font-bold text-[#00D2FF] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Inspect
-          </button>
+          {previewMode === 'knife' ? (
+            <button
+              type="button"
+              onClick={() => {
+                knifeSlashTimerRef.current = 0.35;
+              }}
+              className="rivals-btn px-3 py-1.5 rounded-lg bg-[#1D2538] hover:bg-[#27324B] border-2 border-[#32405D] border-b-[3px] text-xs font-bold text-[#22D3EE] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Swords className="w-3.5 h-3.5" />
+              Slash
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  controllerRef.current?.triggerFire();
+                  recoilKickRef.current = 0.055;
+                }}
+                className="rivals-btn px-3 py-1.5 rounded-lg bg-[#1D2538] hover:bg-[#27324B] border-2 border-[#32405D] border-b-[3px] text-xs font-bold text-[#FF3B5C] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                Fire
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerInspect()}
+                className="rivals-btn px-3 py-1.5 rounded-lg bg-[#1D2538] hover:bg-[#27324B] border-2 border-[#32405D] border-b-[3px] text-xs font-bold text-[#00D2FF] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Inspect
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setAutoRotate((v) => !v)}
@@ -329,7 +413,9 @@ export const ArmoryPreview3D: React.FC<ArmoryPreview3DProps> = ({
 
       {parts.length > 0 && (
         <div className="px-4 py-2 border-t-2 border-[#263147] bg-[#141925] flex items-center justify-between text-xs">
-          <span className="text-slate-400 font-medium">Attachments</span>
+          <span className="text-slate-400 font-medium">
+            {previewMode === 'knife' ? 'Blade Specs' : 'Active Build'}
+          </span>
           <span className="font-mono-tabular font-semibold text-white">
             {parts.join(' · ')}
           </span>

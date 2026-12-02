@@ -10,9 +10,12 @@ import {
   mergeGeos,
 } from '../graphics/GeometryKit';
 
+export type GrenadeOwner = 'player' | 'rival' | 'ally' | 'enemy';
+
 export interface ActiveThrownGrenade {
   id: number;
   kind: GrenadeId;
+  owner: GrenadeOwner;
   def: GrenadeDefinition;
   mesh: THREE.Group;
   blinkMat: THREE.MeshBasicMaterial;
@@ -27,6 +30,7 @@ export interface ActiveThrownGrenade {
 
 export interface ActiveFireZone {
   id: number;
+  owner: GrenadeOwner;
   center: THREE.Vector3;
   radius: number;
   dps: number;
@@ -39,6 +43,7 @@ export interface ActiveFireZone {
 
 export interface GrenadeDetonationEvent {
   kind: GrenadeId;
+  owner: GrenadeOwner;
   def: GrenadeDefinition;
   position: THREE.Vector3;
 }
@@ -52,6 +57,7 @@ export interface GrenadeBounceEvent {
 }
 
 export interface FireTickEvent {
+  owner: GrenadeOwner;
   center: THREE.Vector3;
   radius: number;
   damage: number;
@@ -282,6 +288,7 @@ export class GrenadeSystem {
     origin: THREE.Vector3,
     aimDir: THREE.Vector3,
     playerVelocity: THREE.Vector3,
+    owner: GrenadeOwner = 'player',
   ): void {
     const def = GRENADES[kind];
     const { group, blinkMat } = this.buildGrenadeMesh(kind);
@@ -311,6 +318,7 @@ export class GrenadeSystem {
     this.activeGrenades.push({
       id: this.nextId++,
       kind,
+      owner,
       def,
       mesh: group,
       blinkMat,
@@ -559,9 +567,10 @@ export class GrenadeSystem {
         const detPos = g.position.clone();
         const kind = g.kind;
         const def = g.def;
+        const owner = g.owner;
 
         if (kind === 'thermite') {
-          this.spawnFireZone(detPos, def.radius, def.burnDps, def.burnDuration);
+          this.spawnFireZone(detPos, def.radius, def.burnDps, def.burnDuration, owner);
         }
 
         this.scene.remove(g.mesh);
@@ -573,7 +582,7 @@ export class GrenadeSystem {
         });
         this.activeGrenades.splice(i, 1);
 
-        onDetonate({ kind, def, position: detPos });
+        onDetonate({ kind, owner, def, position: detPos });
       }
     }
 
@@ -597,6 +606,7 @@ export class GrenadeSystem {
       if (fz.tickTimer <= 0) {
         fz.tickTimer = 0.25;
         onFireTick({
+          owner: fz.owner,
           center: fz.center,
           radius: fz.radius,
           damage: Math.round(fz.dps * 0.25),
@@ -613,7 +623,13 @@ export class GrenadeSystem {
     }
   }
 
-  private spawnFireZone(center: THREE.Vector3, radius: number, dps: number, duration: number): void {
+  private spawnFireZone(
+    center: THREE.Vector3,
+    radius: number,
+    dps: number,
+    duration: number,
+    owner: GrenadeOwner,
+  ): void {
     const groundY = this.collision
       ? this.collision.getGroundHeightAt(center.x, center.z, center.y + 0.6, 0.5)
       : center.y;
@@ -649,6 +665,7 @@ export class GrenadeSystem {
 
     this.fireZones.push({
       id: this.nextId++,
+      owner,
       center: zoneCenter,
       radius,
       dps,

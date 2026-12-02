@@ -1,4 +1,4 @@
-import { GRENADE_ORDER, WEAPON_ORDER } from '../data/weapons';
+import { ALL_WEAPON_ORDER, GRENADE_ORDER, WEAPON_ORDER } from '../data/weapons';
 import {
   GrenadeId,
   GrenadeMatchTelemetry,
@@ -36,7 +36,7 @@ export class CombatTracker {
 
   public reset(): void {
     this.weaponMap.clear();
-    for (const id of WEAPON_ORDER) {
+    for (const id of ALL_WEAPON_ORDER) {
       this.weaponMap.set(id, {
         weaponId: id,
         shotsFired: 0,
@@ -159,7 +159,14 @@ export class CombatTracker {
 
   public buildBreakdown(): MatchBreakdown {
     return {
-      weaponTelemetry: WEAPON_ORDER.map((id) => ({ ...this.weaponMap.get(id)! })),
+      weaponTelemetry: ALL_WEAPON_ORDER.filter((id) => {
+        const entry = this.weaponMap.get(id);
+        return (
+          WEAPON_ORDER.includes(id) ||
+          (entry?.shotsFired ?? 0) > 0 ||
+          (entry?.kills ?? 0) > 0
+        );
+      }).map((id) => ({ ...this.weaponMap.get(id)! })),
       grenadeTelemetry: GRENADE_ORDER.map((id) => ({ ...this.grenadeMap.get(id)! })),
       slideKills: this.slideKills,
       airborneKills: this.airborneKills,

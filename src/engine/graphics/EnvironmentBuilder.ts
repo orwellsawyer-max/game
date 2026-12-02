@@ -46,6 +46,14 @@ export interface ActiveJumpPad {
   beamMesh?: THREE.Mesh;
 }
 
+export interface SectorBeaconVisual {
+  id: 'alpha' | 'bravo' | 'charlie';
+  ringMat: THREE.MeshBasicMaterial;
+  beamMat: THREE.MeshBasicMaterial;
+  orbMat: THREE.MeshStandardMaterial;
+  orbMesh: THREE.Mesh;
+}
+
 export interface BuiltEnvironment {
   root: THREE.Group;
   barrels: ActiveBarrel[];
@@ -53,6 +61,7 @@ export interface BuiltEnvironment {
   jumpPads: ActiveJumpPad[];
   walkableMeshes: THREE.Mesh[];
   wallMeshes: THREE.Mesh[];
+  sectorBeacons?: SectorBeaconVisual[];
   updateAnimatedProps: (elapsedSeconds: number, dt: number) => void;
   dispose: () => void;
 }

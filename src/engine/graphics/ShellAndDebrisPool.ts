@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getWeaponArchetype } from '../data/weapons';
 import { WeaponId } from '../types';
 import { createBeveledBoxGeo, createLatheGeo, mergeGeos } from './GeometryKit';
 
@@ -111,9 +112,14 @@ export class ShellAndDebrisPool {
     playerVelZ: number,
     floorY: number,
   ): void {
-    const isShotgun = weaponId === 'shotgun';
-    const isEnergy = weaponId === 'railgun';
-    const isHeavy = weaponId === 'revolver';
+    const arch = getWeaponArchetype(weaponId);
+    if (arch === 'launcher') return;
+
+    const isShotgun =
+      arch === 'pump_shotgun' || arch === 'mag_shotgun' || arch === 'double_barrel';
+    const isEnergy = arch === 'railgun';
+    const isHeavy =
+      arch === 'revolver' || arch === 'sniper' || arch === 'dmr' || arch === 'lmg';
 
     const geo = isShotgun ? this.shotgunHullGeo : this.brassGeo;
     const mat = isShotgun ? this.shotgunMat : isEnergy ? this.energyMat : this.brassMat;

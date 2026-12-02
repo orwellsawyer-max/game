@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Coins,
-  Compass,
   Keyboard,
   MousePointer2,
   RotateCcw,
   Settings,
+  ShoppingBag,
   Sliders,
   Trophy,
   Volume2,
@@ -35,10 +35,10 @@ import { UpgradeWorkbench } from './UpgradeWorkbench';
 
 interface PauseModalProps {
   credits: number;
-  isOpenWorld?: boolean;
+  isWar20?: boolean;
   onResume: () => void;
   onRestart: () => void;
-  onOpenWorldMap?: () => void;
+  onOpenWar20Shop?: () => void;
   onOpenUpgrades: () => void;
   onOpenSettings: () => void;
   onExitToMenu: () => void;
@@ -46,10 +46,10 @@ interface PauseModalProps {
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   credits,
-  isOpenWorld = false,
+  isWar20 = false,
   onResume,
   onRestart,
-  onOpenWorldMap,
+  onOpenWar20Shop,
   onOpenUpgrades,
   onOpenSettings,
   onExitToMenu,
@@ -59,7 +59,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       <div className="rivals-panel w-full max-w-sm p-6 rounded-2xl flex flex-col gap-4">
         <div className="flex items-center justify-between border-b-2 border-[#232D42] pb-3">
           <h2 className="font-display text-2xl font-extrabold text-white">
-            {isOpenWorld ? 'CAMPAIGN PAUSED' : 'PAUSED'}
+            {isWar20 ? '20V20 PAUSED' : 'PAUSED'}
           </h2>
           <div className="flex items-center gap-1.5 text-sm font-mono-tabular font-bold text-[#F59E0B]">
             <Coins className="w-4 h-4" />
@@ -75,34 +75,34 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             RESUME
           </button>
-          {isOpenWorld && onOpenWorldMap && (
+          {isWar20 && onOpenWar20Shop && (
             <button
               type="button"
-              onClick={onOpenWorldMap}
-              className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#00D2FF]/60 border-b-[3px] text-[#00D2FF] font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
+              onClick={onOpenWar20Shop}
+              className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#38BDF8]/60 border-b-[3px] text-[#38BDF8] font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
             >
-              <Compass className="w-4 h-4" />
-              TACTICAL MAP (M)
+              <ShoppingBag className="w-4 h-4" />
+              FIELD GUN SHOP
+            </button>
+          )}
+          {!isWar20 && (
+            <button
+              type="button"
+              onClick={onOpenUpgrades}
+              className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#2B3750] border-b-[3px] text-[#F59E0B] font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
+            >
+              <Wrench className="w-4 h-4" />
+              UPGRADES
             </button>
           )}
           <button
             type="button"
-            onClick={onOpenUpgrades}
-            className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#2B3750] border-b-[3px] text-[#F59E0B] font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
+            onClick={onRestart}
+            className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#2B3750] border-b-[3px] text-white font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
           >
-            <Wrench className="w-4 h-4" />
-            UPGRADES
+            <RotateCcw className="w-4 h-4" />
+            RESTART
           </button>
-          {!isOpenWorld && (
-            <button
-              type="button"
-              onClick={onRestart}
-              className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#1A2131] hover:bg-[#232D42] border-2 border-[#2B3750] border-b-[3px] text-white font-display font-bold text-sm cursor-pointer flex items-center justify-center gap-2"
-            >
-              <RotateCcw className="w-4 h-4" />
-              RESTART
-            </button>
-          )}
           <button
             type="button"
             onClick={onOpenSettings}
@@ -116,7 +116,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             onClick={onExitToMenu}
             className="rivals-btn w-full py-2.5 px-4 rounded-xl bg-[#131824] hover:bg-[#2B121D] border-2 border-[#4C1D2D] border-b-[3px] text-[#FF3B5C] font-display font-bold text-sm cursor-pointer"
           >
-            {isOpenWorld ? 'SAVE & EXIT CAMPAIGN' : 'MAIN MENU'}
+            {isWar20 ? 'LEAVE BATTLE' : 'COMBAT OPS MENU'}
           </button>
         </div>
       </div>
@@ -191,10 +191,19 @@ const KEYBIND_ORDER: KeybindAction[] = [
   'sprint',
   'slide',
   'dash',
+  'fire',
+  'ads',
   'reload',
   'grenade',
   'cycleGrenade',
+  'interact',
   'inspect',
+  'shop',
+  'slot1',
+  'slot2',
+  'slot3',
+  'slot4',
+  'slot5',
   'pause',
 ];
 
@@ -215,28 +224,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!listeningAction) return;
-    const handleCapture = (e: KeyboardEvent) => {
+
+    const assignBind = (newCode: string) => {
+      const nextKeybinds = { ...settings.keybinds };
+      const oldCode = nextKeybinds[listeningAction];
+      for (const act of KEYBIND_ORDER) {
+        if (act !== listeningAction && nextKeybinds[act] === newCode) {
+          nextKeybinds[act] = oldCode;
+        }
+      }
+      nextKeybinds[listeningAction] = newCode;
+      onChange({ ...settings, keybinds: nextKeybinds });
+      setListeningAction(null);
+    };
+
+    const handleKeyCapture = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
       if (e.code === 'Escape') {
         setListeningAction(null);
         return;
       }
-
-      const nextKeybinds = { ...settings.keybinds };
-      const oldCode = nextKeybinds[listeningAction];
-      for (const act of KEYBIND_ORDER) {
-        if (act !== listeningAction && nextKeybinds[act] === e.code) {
-          nextKeybinds[act] = oldCode;
-        }
-      }
-      nextKeybinds[listeningAction] = e.code;
-      onChange({ ...settings, keybinds: nextKeybinds });
-      setListeningAction(null);
+      assignBind(e.code);
     };
 
-    window.addEventListener('keydown', handleCapture, true);
-    return () => window.removeEventListener('keydown', handleCapture, true);
+    const handleMouseCapture = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      assignBind(`Mouse${e.button}`);
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener('keydown', handleKeyCapture, true);
+    window.addEventListener('contextmenu', handleContextMenu, true);
+
+    // Defer mousedown attachment slightly so the click activating this field isn't immediately captured as Mouse0
+    const timer = window.setTimeout(() => {
+      window.addEventListener('mousedown', handleMouseCapture, true);
+    }, 40);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', handleKeyCapture, true);
+      window.removeEventListener('mousedown', handleMouseCapture, true);
+      window.removeEventListener('contextmenu', handleContextMenu, true);
+    };
   }, [listeningAction, onChange, settings]);
 
   const cmPer360 = computeCmPer360(settings.mouseDpi, settings.mouseSensitivity);
@@ -443,7 +478,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === 'keybinds' && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Slots 1–5 & Wheel switch guns</span>
+                <span className="text-slate-400">
+                  Click any bind, then press a Key or Mouse Button (Esc cancels)
+                </span>
                 <button
                   type="button"
                   onClick={() => update('keybinds', { ...DEFAULT_KEYBINDS })}
@@ -468,13 +505,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setListeningAction(isListening ? null : action)}
-                        className={`min-w-[84px] px-2.5 py-1 rounded font-mono-tabular font-bold cursor-pointer ${
+                        className={`min-w-[96px] px-2.5 py-1 rounded font-mono-tabular font-bold cursor-pointer ${
                           isListening
                             ? 'bg-[#FF3B5C] text-white'
                             : 'bg-[#1D2538] text-[#00D2FF] border border-[#2E3C56]'
                         }`}
                       >
-                        {isListening ? 'KEY...' : formatKeyCode(code)}
+                        {isListening ? 'KEY/CLICK...' : formatKeyCode(code)}
                       </button>
                     </div>
                   );
@@ -645,18 +682,30 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
                 stats.victory ? 'text-emerald-400' : 'text-[#FF3B5C]'
               }`}
             >
-              {sector.name} · {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+              {stats.war20Summary ? 'Alpine Valley 20v20' : sector.name} ·{' '}
+              {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
             </div>
             <h2 className="font-display text-3xl font-extrabold text-white mt-0.5">
               {stats.duelSummary
                 ? `${stats.victory ? 'DUEL VICTORY' : 'DUEL DEFEAT'} · ${stats.duelSummary.playerWins}–${stats.duelSummary.rivalWins}`
-                : stats.victory
-                  ? 'VICTORY'
-                  : 'DEFEAT'}
+                : stats.war20Summary
+                  ? `${stats.victory ? 'BLUE FORCE VICTORY' : 'RED FORCE VICTORY'} · ${stats.war20Summary.blueTickets}–${stats.war20Summary.redTickets}`
+                  : stats.victory
+                    ? 'VICTORY'
+                    : 'DEFEAT'}
             </h2>
             {stats.duelSummary && (
               <div className="text-xs font-mono-tabular text-slate-400 mt-1">
                 1v1 Series vs {stats.duelSummary.rivalName} (First to {stats.duelSummary.roundsToWin})
+                {stats.duelDifficultyLabel || stats.duelSummary.difficultyLabel
+                  ? ` · ${stats.duelDifficultyLabel ?? stats.duelSummary.difficultyLabel}`
+                  : ''}
+              </div>
+            )}
+            {stats.war20Summary && (
+              <div className="text-xs font-mono-tabular text-slate-400 mt-1">
+                Blue Kills: {stats.war20Summary.blueKills} · Red Kills: {stats.war20Summary.redKills} · Gun:{' '}
+                {WEAPONS[stats.war20Summary.equippedWeaponId]?.name ?? stats.war20Summary.equippedWeaponId}
               </div>
             )}
           </div>
@@ -714,6 +763,7 @@ export const EndMatchScreen: React.FC<EndMatchScreenProps> = ({
             <div className="divide-y divide-[#232D42]">
               {activeWeapons.map((wt) => {
                 const wDef = WEAPONS[wt.weaponId];
+                if (!wDef) return null;
                 return (
                   <div
                     key={wt.weaponId}

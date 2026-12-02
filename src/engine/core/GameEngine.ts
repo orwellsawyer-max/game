@@ -1,93 +1,83 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CombatTracker } from '../analytics/CombatTracker';
-import { RadioVoiceEngine } from '../audio/RadioVoiceEngine';
 import { SoundEngine } from '../audio/SoundEngine';
-import {
-  CAMPAIGN_MISSIONS,
-  isMissionUnlocked,
-  STORY_MISSION_COUNT,
-} from '../data/campaignStory';
-import {
-  CITY_FUEL_PUMPS,
-  CITY_INTERIORS,
-  getOpenWorldTerrainHeight,
-  getRegionAtPosition,
-  OPEN_WORLD_BARRELS,
-  OPEN_WORLD_COLLIDERS,
-  OPEN_WORLD_INTEL,
-  OPEN_WORLD_PICKUPS,
-  OPEN_WORLD_RAMPS,
-  OPEN_WORLD_REGIONS,
-  snapPointToOpenWorldGround,
-} from '../data/campaignWorld';
-import { RIVAL_PERSONAS } from '../data/duelRivals';
+import { DUEL_DIFFICULTIES, RIVAL_PERSONAS } from '../data/duelRivals';
 import { ENEMY_ARCHETYPES, ENEMY_ORDER } from '../data/enemies';
 import { generateEndlessWave, SECTORS } from '../data/levels';
 import {
+  getWar20TerrainHeight,
+  WAR20_BLUE_FOB,
+  WAR20_SECTOR,
+  WAR20_SECTORS,
+} from '../data/war20Map';
+import {
+  ALL_WEAPON_ORDER,
   ARENA_MODIFIERS,
+  DEFAULT_HOTBAR_ORDER,
   DIFFICULTIES,
+  getDefaultAttachmentsForWeapon,
   getEffectiveSuitStats,
   getEffectiveWeaponStats,
+  getWeaponArchetype,
   GRENADE_ORDER,
   GRENADES,
+  WAR20_SUPPORT_CALLINS,
   WEAPON_ORDER,
   WEAPONS,
 } from '../data/weapons';
 import { DecalSystem } from '../graphics/DecalSystem';
 import { EnemyModelFactory } from '../graphics/EnemyModels';
 import { BuiltEnvironment, EnvironmentBuilder } from '../graphics/EnvironmentBuilder';
-import { ActiveDoor, BuiltOpenWorld, OpenWorldBuilder } from '../graphics/OpenWorldBuilder';
 import { ShellAndDebrisPool } from '../graphics/ShellAndDebrisPool';
 import { ProceduralTextureSet, TextureFactory } from '../graphics/TextureFactory';
-import { ActiveVehicle, updateVehiclePhysics, VEHICLE_SPECS } from '../graphics/VehicleRig';
-import { WeaponViewmodelController } from '../graphics/WeaponModels';
+import { War20Builder } from '../graphics/War20Builder';
+import {
+  createThrowingKnifeMesh,
+  WeaponViewmodelController,
+} from '../graphics/WeaponModels';
 import { CollisionSystem } from '../physics/CollisionSystem';
 import { GrenadeSystem } from '../physics/GrenadeSystem';
 import {
-  ActiveChoicePrompt,
-  ActiveCutsceneHud,
-  ActiveInteractionType,
-  ActiveShopState,
+  ActiveHotbarKind,
   ArenaModifierDef,
   ArenaModifierId,
-  CampaignSaveSlot,
   CareerRecord,
-  CutsceneScript,
   DamageDirectionIndicator,
   DifficultyConfig,
   DifficultyId,
+  DuelDifficultyConfig,
+  DuelDifficultyId,
   DuelHudState,
   EnemyTypeId,
+  EquippedAttachments,
   FloatingDamageNumber,
   GameMode,
   GameSettings,
   GrenadeId,
+  HotbarSlotItem,
   HudSnapshot,
   KillFeedItem,
   MatchStats,
-  MissionStageDef,
-  OpenWorldHudState,
-  OpenWorldMissionDef,
-  OpenWorldRegionId,
   PlayerStatusNotification,
   RadarBlip,
   RivalPersonaId,
-  ScreenWaypointHud,
   SectorDefinition,
   SectorId,
-  ShopItemDef,
-  SpeechBubbleHud,
   StatusNotificationKind,
   SuitUpgradeLevels,
+  War20ContractStatus,
+  War20HudState,
+  War20SquadOrder,
+  War20SupportId,
   WeaponId,
   WeaponRuntimeState,
   WeaponUpgradeLevels,
 } from '../types';
-import { CityNpc, CitySimulation } from './CitySimulation';
 import { EnemyEntity, EnemyManager } from './EnemyAI';
 import { ParticleSystem } from './ParticleSystem';
 import { RivalDuelController } from './RivalDuelController';
+import { War20Bot, War20Controller } from './War20Controller';
 
 interface PlayerProjectile {
   mesh: THREE.Mesh;
@@ -130,6 +120,20 @@ interface PendingSpawn {
   delay: number;
 }
 
+interface ThrownKnifeProjectile {
+  mesh: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  life: number;
+}
+
+interface StuckKnifePickup {
+  mesh: THREE.Group;
+  ringMesh: THREE.Mesh;
+  position: THREE.Vector3;
+  age: number;
+}
+
 export interface GameEngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onCrosshairFrame?: (frame: {
@@ -143,7 +147,9 @@ export interface GameEngineCallbacks {
   onPauseRequested: () => void;
   onMatchEnd: (stats: MatchStats) => void;
   onCreditDelta?: (delta: number) => void;
-  onCampaignSaveUpdate?: (slot: CampaignSaveSlot) => void;
+  onWar20CashChange?: (newCash: number) => void;
+  onWar20ShopToggle?: () => void;
+  onWar20WeaponUnlocked?: (weaponId: WeaponId) => void;
   onContextLost: () => void;
   onContextRestored: () => void;
 }
@@ -176,13 +182,12 @@ export class GameEngine {
   private envTexture: THREE.Texture | null = null;
 
   private builtEnv: BuiltEnvironment | null = null;
-  private builtOpenWorld: BuiltOpenWorld | null = null;
   private collision: CollisionSystem | null = null;
   private enemyManager: EnemyManager | null = null;
-  private radioVoice: RadioVoiceEngine;
 
-  // 1v1 Adaptive AI Rival Duel State
+  // 1v1 Adaptive AI Rival Duel State (5 Difficulties)
   private rivalDuel: RivalDuelController | null = null;
+  private duelDifficulty: DuelDifficultyConfig = DUEL_DIFFICULTIES.veteran;
   private duelRivalId: RivalPersonaId = 'kraken';
   private duelRoundsToWin = 4;
   private duelPlayerScore = 0;
@@ -191,37 +196,36 @@ export class GameEngine {
   private duelPhase: 'intro' | 'fighting' | 'round_end' | 'match_end' = 'intro';
   private duelPhaseTimer = 0;
   private duelLastWinner: 'player' | 'rival' | null = null;
+  private playerEmpSlowTimer = 0;
 
-  // Open-World Campaign & Cutscene State
-  private activeCampaignSlot: CampaignSaveSlot | null = null;
-  private trackedMissionId: string | null = null;
-  private activeMission: OpenWorldMissionDef | null = null;
-  private activeStageIndex = 0;
-  private stageHoldTimer = 0;
-  private stageEnemiesSpawned = false;
-  private activeMissionBossName: string | null = null;
-  private customWaypoint: { x: number; y: number; z: number; label: string } | null = null;
-  private activeVehicle: ActiveVehicle | null = null;
-  private vehicleCamPos = new THREE.Vector3();
-  private nearbyInteraction: {
-    kind: ActiveInteractionType;
-    id: string;
-    label: string;
-    promptText: string;
-  } | null = null;
-  private activeCutscene: {
-    script: CutsceneScript;
-    elapsed: number;
-    totalDuration: number;
-    onComplete: () => void;
-  } | null = null;
-  private campaignAutoSaveTimer = 0;
-  private lastSavedElapsed = 0;
-  private citySim: CitySimulation | null = null;
-  private activeChoice: ActiveChoicePrompt | null = null;
-  private activeShop: ActiveShopState | null = null;
-  private stageChoiceOpened = false;
-  private pendingChoiceCombatResolve = false;
+  // 20v20 Combined Arms Battle State (Alpine Valley 1000x1000m)
+  private war20Controller: War20Controller | null = null;
+  private war20Cash = 500;
+  private war20RespawnTimer = 0;
+  private war20ShopOpen = false;
+  private war20BlueAlive = 20;
+  private war20RedAlive = 20;
+  private war20Attachments: Partial<Record<WeaponId, EquippedAttachments>> = {};
+  private war20SquadOrder: War20SquadOrder = 'advance';
+  private war20UavRemaining = 0;
+  private war20AirstrikeCooldown = 0;
+  private war20AirstrikeVolley: Array<{ delay: number; x: number; z: number }> = [];
+  private war20Contract: War20ContractStatus | null = null;
+  private war20ContractPoolIdx = 0;
+  private war20SunLight: THREE.DirectionalLight | null = null;
+  private war20HemiLight: THREE.HemisphereLight | null = null;
+  private war20AmbientLight: THREE.AmbientLight | null = null;
+
+  // Normal Mode Loadout, Rearrangeable Hotbar & Combat Knife (Strict 3 Knives, Normal Mode Only)
+  private normalSelectedGuns: [WeaponId, WeaponId, WeaponId] = ['carbine', 'shotgun', 'railgun'];
+  private normalAttachments: Partial<Record<WeaponId, EquippedAttachments>> = {};
+  private hotbarOrder: HotbarSlotItem[] = [...DEFAULT_HOTBAR_ORDER];
+  private activeHotbarKind: ActiveHotbarKind = 'weapon';
+  private throwingKnifeCount = 3;
+  private readonly maxThrowingKnives = 3;
+  private knifeMeleeCooldown = 0;
+  private thrownKnives: ThrownKnifeProjectile[] = [];
+  private stuckKnives: StuckKnifePickup[] = [];
 
   private sector!: SectorDefinition;
   private difficulty!: DifficultyConfig;
@@ -243,7 +247,7 @@ export class GameEngine {
   private currentFps = 60;
   private hudEmitTimer = 0;
 
-  // Player Physics & Hypershot Slide State
+  // Player Physics, Stance & Hypershot Slide State
   private playerPos = new THREE.Vector3(0, 0, 20);
   private playerVel = new THREE.Vector3(0, 0, 0);
   private yaw = 0;
@@ -398,12 +402,12 @@ export class GameEngine {
   ) {
     this.mountEl = mountEl;
     this.sound = sound;
-    this.radioVoice = new RadioVoiceEngine(sound);
-    this.radioVoice.setPlayerCallsign(settings.playerCallsign);
-    this.radioVoice.setMuted(settings.masterVolume <= 0.02);
     this.settings = { ...settings, keybinds: { ...settings.keybinds } };
     this.weaponUpgrades = career.weaponUpgrades;
     this.suitUpgrades = career.suitUpgrades;
+    this.normalSelectedGuns = [...(career.selectedLoadoutGuns ?? ['carbine', 'shotgun', 'railgun'])];
+    this.hotbarOrder = [...(career.hotbarOrder ?? DEFAULT_HOTBAR_ORDER)];
+    this.normalAttachments = { ...(career.equippedAttachments ?? {}) };
     this.callbacks = callbacks;
     this.isSoftwareGl = GameEngine.detectSoftwareWebGL();
 
@@ -523,7 +527,7 @@ export class GameEngine {
       this.grenadeRechargeTime = nextSuit.grenadeRechargeTime * this.modifier.grenadeCooldownScale;
 
       // Top up reserve headroom for upgraded capacity tiers
-      for (const id of WEAPON_ORDER) {
+      for (const id of ALL_WEAPON_ORDER) {
         const eff = getEffectiveWeaponStats(WEAPONS[id], this.weaponUpgrades[id]);
         const st = this.weaponStates.get(id);
         if (st && eff.maxReserve > st.reserveAmmo) {
@@ -540,6 +544,11 @@ export class GameEngine {
     mode: GameMode,
     difficultyId: DifficultyId,
     modifierId: ArenaModifierId = 'standard',
+    loadout?: {
+      guns: [WeaponId, WeaponId, WeaponId];
+      hotbarOrder: HotbarSlotItem[];
+      attachments: Partial<Record<WeaponId, EquippedAttachments>>;
+    },
   ): void {
     this.clearCurrentMatch();
 
@@ -550,6 +559,12 @@ export class GameEngine {
     this.mode = mode;
     this.difficulty = DIFFICULTIES[difficultyId];
     this.modifier = ARENA_MODIFIERS[modifierId] ?? ARENA_MODIFIERS.standard;
+    this.war20Attachments = {};
+    if (loadout) {
+      this.normalSelectedGuns = [...loadout.guns];
+      this.hotbarOrder = loadout.hotbarOrder.length === 5 ? [...loadout.hotbarOrder] : [...DEFAULT_HOTBAR_ORDER];
+      this.normalAttachments = { ...loadout.attachments };
+    }
     this.combatTracker.reset();
 
     this.scene.background = new THREE.Color(this.sector.skyColor);
@@ -629,39 +644,7 @@ export class GameEngine {
     this.calloutText = null;
     this.calloutTimer = 0;
 
-    // Reset all 5 weapons using effective upgraded capacities
-    this.weaponStates.clear();
-    for (const id of WEAPON_ORDER) {
-      const def = WEAPONS[id];
-      const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[id]);
-      this.weaponStates.set(id, {
-        id,
-        magAmmo: eff.magazineSize,
-        reserveAmmo: eff.startingReserve,
-        unlocked: true,
-      });
-    }
-    this.activeWeaponId = 'carbine';
-    const initialDrawTime = getEffectiveWeaponStats(
-      WEAPONS['carbine'],
-      this.weaponUpgrades['carbine'],
-    ).drawTime;
-    this.weaponController.setActiveWeapon('carbine', true, initialDrawTime);
-    this.weaponController.applyWeaponUpgrades(this.weaponUpgrades);
-    this.fireCooldown = 0;
-    this.drawTimer = 0;
-    this.isReloading = false;
-    this.reloadTimer = 0;
-    this.isInspecting = false;
-    this.inspectTimer = 0;
-    this.railChargeTimer = 0;
-    this.spinUpTimer = 0;
-    this.currentBloom = 0;
-    this.recoilPitchOffset = 0;
-    this.recoilYawOffset = 0;
-    this.adsHeld = false;
-    this.isAds = false;
-    this.fireHeld = false;
+    this.resetPlayerLoadoutAndVitals();
 
     this.score = 0;
     this.creditsEarned = 0;
@@ -696,7 +679,7 @@ export class GameEngine {
       this.spawnTrainingRangeSquad();
       this.showWaveBanner(
         'Training Range',
-        '5 weapons & 3 grenades ready',
+        '3 Loadout Guns, Grenades & 3 Throwing Knives Ready',
       );
     } else {
       this.startWave(1);
@@ -714,26 +697,32 @@ export class GameEngine {
 
   private clearCurrentMatch(): void {
     this.stopLoop();
-    this.radioVoice.stopAll();
-    this.activeCutscene = null;
-    this.activeVehicle = null;
-    this.activeMission = null;
-    this.activeStageIndex = 0;
-    this.stageHoldTimer = 0;
-    this.stageEnemiesSpawned = false;
-    this.activeMissionBossName = null;
-    this.nearbyInteraction = null;
-    this.customWaypoint = null;
-    this.activeCampaignSlot = null;
-    this.activeChoice = null;
-    this.activeShop = null;
-    this.stageChoiceOpened = false;
-    this.pendingChoiceCombatResolve = false;
+    this.war20RespawnTimer = 0;
+    this.war20ShopOpen = false;
+    this.playerEmpSlowTimer = 0;
     this.weaponController.container.visible = true;
 
-    if (this.citySim) {
-      this.citySim.dispose();
-      this.citySim = null;
+    if (this.war20SunLight) {
+      this.scene.remove(this.war20SunLight);
+      this.war20SunLight = null;
+    }
+    if (this.war20HemiLight) {
+      this.scene.remove(this.war20HemiLight);
+      this.war20HemiLight = null;
+    }
+    if (this.war20AmbientLight) {
+      this.scene.remove(this.war20AmbientLight);
+      this.war20AmbientLight = null;
+    }
+
+    for (const tk of this.thrownKnives) this.scene.remove(tk.mesh);
+    this.thrownKnives = [];
+    for (const sk of this.stuckKnives) this.scene.remove(sk.mesh);
+    this.stuckKnives = [];
+
+    if (this.war20Controller) {
+      this.war20Controller.dispose();
+      this.war20Controller = null;
     }
 
     if (this.rivalDuel) {
@@ -764,7 +753,6 @@ export class GameEngine {
       this.builtEnv.dispose();
       this.builtEnv = null;
     }
-    this.builtOpenWorld = null;
   }
 
   public setPaused(pause: boolean): void {
@@ -795,7 +783,7 @@ export class GameEngine {
   }
 
   public requestPointerLock(): void {
-    if (this.paused || this.matchEnded || this.activeChoice || this.activeShop) return;
+    if (this.paused || this.matchEnded || this.war20ShopOpen) return;
     this.sound.init();
     try {
       this.renderer.domElement.requestPointerLock?.();
@@ -807,8 +795,6 @@ export class GameEngine {
   public updateSettings(next: GameSettings): void {
     this.settings = { ...next, keybinds: { ...next.keybinds } };
     this.sound.setVolumes(next.masterVolume, next.sfxVolume, next.ambientVolume);
-    this.radioVoice.setPlayerCallsign(next.playerCallsign);
-    this.radioVoice.setMuted(next.masterVolume <= 0.02);
     this.camera.fov = next.fov;
     this.camera.updateProjectionMatrix();
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && next.shadowsEnabled;
@@ -886,24 +872,18 @@ export class GameEngine {
 
   private stepSimulation(dt: number): void {
     this.elapsedSeconds += dt;
-    this.radioVoice.update(dt);
-
-    if (this.activeChoice || this.activeShop) {
-      this.builtEnv?.updateAnimatedProps(this.elapsedSeconds, dt);
-      this.hudEmitTimer += dt;
-      if (this.hudEmitTimer >= 0.08) {
-        this.hudEmitTimer = 0;
-        this.emitHudSnapshot();
-      }
-      return;
+    if (this.playerEmpSlowTimer > 0) {
+      this.playerEmpSlowTimer = Math.max(0, this.playerEmpSlowTimer - dt);
     }
 
-    if (this.activeCutscene) {
-      this.updateCutscene(dt);
+    if (this.war20ShopOpen) {
       this.builtEnv?.updateAnimatedProps(this.elapsedSeconds, dt);
+      if (this.mode === 'war20') {
+        this.updateWar20Mode(dt);
+      }
       this.particleSystem.update(dt);
       this.hudEmitTimer += dt;
-      if (this.hudEmitTimer >= 0.05) {
+      if (this.hudEmitTimer >= 0.08) {
         this.hudEmitTimer = 0;
         this.emitHudSnapshot();
       }
@@ -920,9 +900,15 @@ export class GameEngine {
       this.pitch = THREE.MathUtils.clamp(this.pitch - arrowLookSpeed * 0.7 * dt, -1.45, 1.45);
     }
 
-    if (this.activeVehicle && this.collision) {
+    if (this.mode === 'war20' && this.war20RespawnTimer > 0) {
+      this.war20RespawnTimer -= dt;
       this.weaponController.container.visible = false;
-      this.updateVehicleDriving(dt);
+      this.fireHeld = false;
+      this.adsHeld = false;
+      this.isAds = false;
+      if (this.war20RespawnTimer <= 0) {
+        this.respawnPlayerAtWar20Fob();
+      }
     } else {
       this.weaponController.container.visible = true;
       const moveSubSteps = dt > 0.0085 ? Math.min(4, Math.ceil(dt * 120)) : 1;
@@ -934,6 +920,7 @@ export class GameEngine {
       this.updateGrenadesAndPreview(dt);
     }
 
+    this.updateKnives(dt);
     this.updatePlayerRecoveryAndTimers(dt);
     this.updateProjectiles(dt);
     this.updateEnvironmentInteractiveProps(dt);
@@ -941,8 +928,8 @@ export class GameEngine {
 
     if (this.mode === 'duel') {
       this.updateDuelMode(dt);
-    } else if (this.mode === 'open_world') {
-      this.updateOpenWorldSimulation(dt);
+    } else if (this.mode === 'war20') {
+      this.updateWar20Mode(dt);
     } else {
       this.updateWavesAndEnemies(dt);
     }
@@ -952,9 +939,7 @@ export class GameEngine {
     this.shellPool.update(dt);
     this.updateCameraTransform(dt);
 
-    const horizSpeed = this.activeVehicle
-      ? Math.abs(this.activeVehicle.speed)
-      : Math.hypot(this.playerVel.x, this.playerVel.z);
+    const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     this.combatTracker.sampleSpeed(horizSpeed);
     this.updateDynamicCrosshair(dt, horizSpeed);
 
@@ -967,7 +952,7 @@ export class GameEngine {
 
   private updateDynamicCrosshair(dt: number, horizSpeed: number): void {
     const def = WEAPONS[this.activeWeaponId];
-    const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[this.activeWeaponId]);
+    const eff = this.getActiveStats(this.activeWeaponId);
     const kb = this.settings.keybinds;
 
     const adsTarget =
@@ -1108,12 +1093,12 @@ export class GameEngine {
 
     const kb = this.settings.keybinds;
     const def = WEAPONS[this.activeWeaponId];
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
     const wantsForward =
       (this.isActionHeld(kb.moveForward) ? 1 : 0) - (this.isActionHeld(kb.moveBackward) ? 1 : 0);
     const wantsStrafe =
       (this.isActionHeld(kb.moveRight) ? 1 : 0) - (this.isActionHeld(kb.moveLeft) ? 1 : 0);
-    const wantsCrouch =
-      this.isActionHeld(kb.slide) || Boolean(this.keys['ControlLeft']);
+    const wantsCrouch = this.isActionHeld(kb.slide);
     const wantsSprint =
       (this.isActionHeld(kb.sprint) || Boolean(this.keys['ShiftRight'])) &&
       (wantsForward > 0 || wantsStrafe !== 0) &&
@@ -1164,7 +1149,7 @@ export class GameEngine {
     if (wantsSprint) {
       this.stamina = Math.max(0, this.stamina - dt * 14);
     } else {
-      this.stamina = Math.min(100, this.stamina + dt * 24);
+      this.stamina = Math.min(100, this.stamina + dt * 24 * suit.staminaRegenMult);
     }
 
     // Dash cooldown
@@ -1177,7 +1162,8 @@ export class GameEngine {
     }
 
     const overdriveSpeed = this.overdriveRemaining > 0 ? 1.2 : 1.0;
-    const baseSpeed = 8.5 * def.handling.moveSpeedMultiplier * overdriveSpeed;
+    const empSlow = this.playerEmpSlowTimer > 0 ? 0.62 : 1.0;
+    const baseSpeed = 8.5 * def.handling.moveSpeedMultiplier * suit.moveSpeedMult * overdriveSpeed * empSlow;
     const targetSpeed = this.isCrouching
       ? baseSpeed * 0.58
       : wantsSprint
@@ -1427,7 +1413,7 @@ export class GameEngine {
 
   private updateWeapons(dt: number): void {
     const def = WEAPONS[this.activeWeaponId];
-    const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[this.activeWeaponId]);
+    const eff = this.getActiveStats(this.activeWeaponId);
     const state = this.weaponStates.get(this.activeWeaponId)!;
     const kb = this.settings.keybinds;
 
@@ -1452,9 +1438,17 @@ export class GameEngine {
     this.recoilPitchOffset = THREE.MathUtils.damp(this.recoilPitchOffset, 0, 12, dt);
     this.recoilYawOffset = THREE.MathUtils.damp(this.recoilYawOffset, 0, 12, dt);
 
+    const isHoldingWeapon = this.mode === 'war20' || this.activeHotbarKind === 'weapon';
+    const inputActive = !this.paused && !this.matchEnded && !this.war20ShopOpen;
+    this.fireHeld =
+      inputActive && isHoldingWeapon && !this.isAimingGrenade && this.isActionHeld(kb.fire);
+    this.adsHeld =
+      inputActive && isHoldingWeapon && !this.isAimingGrenade && this.isActionHeld(kb.ads);
+
     const prevAds = this.isAds;
     this.isAds =
       this.adsHeld &&
+      isHoldingWeapon &&
       !this.isReloading &&
       !this.isAimingGrenade &&
       !this.isGrenadeEquipped &&
@@ -1466,12 +1460,16 @@ export class GameEngine {
     }
 
     const canOperate =
-      this.drawTimer <= 0 && !this.isReloading && !this.isAimingGrenade && this.fireCooldown <= 0;
+      isHoldingWeapon &&
+      this.drawTimer <= 0 &&
+      !this.isReloading &&
+      !this.isAimingGrenade &&
+      this.fireCooldown <= 0;
 
     // Minigun spin-up logic
     let spinUpRatio = 0;
     if (def.ballistics.spinUpTime > 0) {
-      if (this.fireHeld && !this.isReloading && !this.isAimingGrenade && state.magAmmo > 0) {
+      if (this.fireHeld && isHoldingWeapon && !this.isReloading && !this.isAimingGrenade && state.magAmmo > 0) {
         this.spinUpTimer = Math.min(def.ballistics.spinUpTime, this.spinUpTimer + dt);
         spinUpRatio = this.spinUpTimer / def.ballistics.spinUpTime;
         this.sound.playMinigunSpin(spinUpRatio);
@@ -1529,20 +1527,23 @@ export class GameEngine {
         !this.isCrouching &&
         !this.isSliding,
       isSliding: this.isSliding,
-      isAimingGrenade: this.isAimingGrenade,
+      isAimingGrenade: this.isAimingGrenade || (this.mode !== 'war20' && this.activeHotbarKind === 'grenade'),
       activeGrenadeId: this.activeGrenadeId,
+      activeItemMode: this.mode === 'war20' ? 'weapon' : this.activeHotbarKind,
+      hasKnifeInHand: this.mode !== 'war20' && this.throwingKnifeCount > 0,
       moveSpeedRatio: horizSpeed / 8.5,
       isGrounded: this.isGrounded,
       weaponBobEnabled: this.settings.weaponBobEnabled,
       ammoRatio: state.magAmmo / Math.max(1, eff.magazineSize),
       chargeRatio,
       spinUpRatio,
+      scopeMode: eff.scopeMode,
     });
   }
 
   private executeFire(): void {
     const def = WEAPONS[this.activeWeaponId];
-    const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[this.activeWeaponId]);
+    const eff = this.getActiveStats(this.activeWeaponId);
     const state = this.weaponStates.get(this.activeWeaponId)!;
 
     if (state.magAmmo <= 0) {
@@ -1572,7 +1573,7 @@ export class GameEngine {
     const overdriveRate = this.overdriveRemaining > 0 ? 1.35 : 1.0;
     this.fireCooldown = 60 / (def.ballistics.fireRateRpm * overdriveRate);
 
-    this.sound.playWeaponFire(this.activeWeaponId);
+    this.sound.playWeaponFire(this.activeWeaponId, eff.isSuppressed);
     this.weaponController.triggerFire();
 
     this.weaponController.getMuzzleWorldPosition(this._muzzlePos);
@@ -1666,12 +1667,9 @@ export class GameEngine {
   ): void {
     if (!this.collision || !this.enemyManager) return;
 
-    if (this.citySim) {
-      this.citySim.alertGunfire(origin);
-    }
-
-    const worldHit = this.collision.raycastWorld(origin, dir, def.ballistics.range);
-    const maxDist = worldHit ? worldHit.distance : def.ballistics.range;
+    const activeRange = this.getActiveStats(def.id).range;
+    const worldHit = this.collision.raycastWorld(origin, dir, activeRange);
+    const maxDist = worldHit ? worldHit.distance : activeRange;
 
     let hitBarrelIndex = -1;
     let barrelDist = maxDist;
@@ -1688,42 +1686,45 @@ export class GameEngine {
       }
     }
 
-    let hitPumpIndex = -1;
-    let pumpDist = maxDist;
-    if (this.builtOpenWorld) {
-      for (let i = 0; i < this.builtOpenWorld.fuelPumps.length; i++) {
-        const fp = this.builtOpenWorld.fuelPumps[i];
-        if (fp.destroyed) continue;
-        this._tmpCenter.set(fp.def.x, fp.def.y + 1.25, fp.def.z);
-        const d = this.collision.raySphereIntersect(origin, dir, this._tmpCenter, 0.9, pumpDist);
-        if (d !== null && d < pumpDist) {
-          pumpDist = d;
-          hitPumpIndex = i;
-        }
-      }
-    }
-
-    let hitCityNpc: { npc: CityNpc; dist: number; isHeadshot: boolean; point: THREE.Vector3 } | null = null;
-    if (this.citySim) {
-      const allCityActors = [...this.citySim.policeUnits, ...this.citySim.npcs];
-      for (const npc of allCityActors) {
-        if (!npc.alive) continue;
-        this._tmpHeadCenter.set(npc.pos.x, npc.pos.y + 1.62, npc.pos.z);
-        const headT = this.collision.raySphereIntersect(origin, dir, this._tmpHeadCenter, 0.25, maxDist);
-        if (headT !== null && (!hitCityNpc || headT < hitCityNpc.dist)) {
-          hitCityNpc = {
-            npc,
+    // Test Red Team 20v20 Bots if in 20v20 War Mode
+    let hitWarBot: {
+      bot: War20Bot;
+      dist: number;
+      isHeadshot: boolean;
+      point: THREE.Vector3;
+    } | null = null;
+    if (this.mode === 'war20' && this.war20Controller) {
+      for (let i = 0; i < this.war20Controller.bots.length; i++) {
+        const bot = this.war20Controller.bots[i];
+        if (!bot.alive || bot.team !== 'red') continue;
+        this._tmpHeadCenter.set(bot.pos.x, bot.pos.y + 1.72, bot.pos.z);
+        const headT = this.collision.raySphereIntersect(
+          origin,
+          dir,
+          this._tmpHeadCenter,
+          0.32,
+          hitWarBot ? hitWarBot.dist : maxDist,
+        );
+        if (headT !== null) {
+          hitWarBot = {
+            bot,
             dist: headT,
             isHeadshot: true,
             point: origin.clone().addScaledVector(dir, headT),
           };
           continue;
         }
-        this._tmpBodyCenter.set(npc.pos.x, npc.pos.y + 0.96, npc.pos.z);
-        const bodyT = this.collision.raySphereIntersect(origin, dir, this._tmpBodyCenter, 0.46, maxDist);
-        if (bodyT !== null && (!hitCityNpc || bodyT < hitCityNpc.dist)) {
-          hitCityNpc = {
-            npc,
+        this._tmpBodyCenter.set(bot.pos.x, bot.pos.y + 1.0, bot.pos.z);
+        const bodyT = this.collision.raySphereIntersect(
+          origin,
+          dir,
+          this._tmpBodyCenter,
+          0.56,
+          hitWarBot ? hitWarBot.dist : maxDist,
+        );
+        if (bodyT !== null) {
+          hitWarBot = {
+            bot,
             dist: bodyT,
             isHeadshot: false,
             point: origin.clone().addScaledVector(dir, bodyT),
@@ -1789,12 +1790,13 @@ export class GameEngine {
 
     candidates.sort((a, b) => a.dist - b.dist);
 
-    // Also test 1v1 Rival Duel opponent hitbox
+    // Test 1v1 Rival Duel opponent hitbox (supports lowered slide stance)
     let rivalHit: { dist: number; isHeadshot: boolean; point: THREE.Vector3 } | null = null;
     if (this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
+      const heights = this.rivalDuel.getHitHeights();
       this._tmpHeadCenter.set(
         this.rivalDuel.position.x,
-        this.rivalDuel.position.y + 1.82,
+        this.rivalDuel.position.y + heights.headOffset,
         this.rivalDuel.position.z,
       );
       const headT = this.collision.raySphereIntersect(
@@ -1813,7 +1815,7 @@ export class GameEngine {
       } else {
         this._tmpBodyCenter.set(
           this.rivalDuel.position.x,
-          this.rivalDuel.position.y + 1.08,
+          this.rivalDuel.position.y + heights.bodyOffset,
           this.rivalDuel.position.z,
         );
         const bodyT = this.collision.raySphereIntersect(
@@ -1836,16 +1838,17 @@ export class GameEngine {
     const maxHits = 1 + def.ballistics.pierceCount;
     let finalBeamEnd = worldHit
       ? worldHit.point.clone()
-      : origin.clone().addScaledVector(dir, def.ballistics.range);
+      : origin.clone().addScaledVector(dir, activeRange);
 
+    const arch = getWeaponArchetype(def.id);
     const impactIntensity =
-      def.id === 'railgun'
+      arch === 'railgun' || arch === 'sniper'
         ? 1.6
-        : def.id === 'revolver'
+        : arch === 'revolver'
           ? 1.25
-          : def.id === 'shotgun'
+          : arch === 'pump_shotgun' || arch === 'mag_shotgun' || arch === 'double_barrel'
             ? 0.55
-            : def.id === 'smg'
+            : arch === 'smg' || arch === 'p90'
               ? 0.75
               : 1.0;
 
@@ -1855,11 +1858,15 @@ export class GameEngine {
       (candidates.length === 0 || rivalHit.dist < candidates[0].dist) &&
       (hitBarrelIndex < 0 || rivalHit.dist < barrelDist)
     ) {
+      const suit = getEffectiveSuitStats(this.suitUpgrades);
       let dmg = effectiveDamage;
       if (rivalHit.dist > def.ballistics.falloffStart) {
-        const span = Math.max(1, def.ballistics.range - def.ballistics.falloffStart);
+        const span = Math.max(1, activeRange - def.ballistics.falloffStart);
         const ratio = Math.min(1, (rivalHit.dist - def.ballistics.falloffStart) / span);
         dmg *= THREE.MathUtils.lerp(1, def.ballistics.falloffMinRatio, ratio);
+      }
+      if (rivalHit.isHeadshot) {
+        dmg *= suit.critBonusMult;
       }
       const roundedDmg = Math.max(1, Math.round(dmg));
       const res = this.rivalDuel.applyDamage(roundedDmg, rivalHit.isHeadshot);
@@ -1888,55 +1895,53 @@ export class GameEngine {
         this.handleRivalKilledInDuel(def.code, def.id, rivalHit.isHeadshot, false, null);
       }
     } else if (
-      hitPumpIndex >= 0 &&
-      this.builtOpenWorld &&
-      this.citySim &&
-      (candidates.length === 0 || pumpDist < candidates[0].dist) &&
-      (hitBarrelIndex < 0 || pumpDist < barrelDist)
+      hitWarBot &&
+      this.war20Controller &&
+      (hitBarrelIndex < 0 || hitWarBot.dist < barrelDist)
     ) {
-      finalBeamEnd = origin.clone().addScaledVector(dir, pumpDist);
-      const fp = this.builtOpenWorld.fuelPumps[hitPumpIndex];
-      this.citySim.damageFuelPump(fp, effectiveDamage);
-      this.hitMarkerTimer = 0.12;
-      this.sound.playHitMarker(false, false);
-      this.particleSystem.spawnSurfaceImpact(
-        'barrel',
-        finalBeamEnd.x,
-        finalBeamEnd.y,
-        finalBeamEnd.z,
-        -dir.x,
-        0.5,
-        -dir.z,
-        def.visual.tracerColor,
-        impactIntensity,
+      const suit = getEffectiveSuitStats(this.suitUpgrades);
+      let dmg = effectiveDamage;
+      if (hitWarBot.dist > def.ballistics.falloffStart) {
+        const span = Math.max(1, activeRange - def.ballistics.falloffStart);
+        const ratio = Math.min(1, (hitWarBot.dist - def.ballistics.falloffStart) / span);
+        dmg *= THREE.MathUtils.lerp(1, def.ballistics.falloffMinRatio, ratio);
+      }
+      if (hitWarBot.isHeadshot) {
+        dmg *= def.ballistics.headshotMultiplier * suit.critBonusMult;
+      }
+      const applied = Math.max(1, Math.round(dmg));
+      const killEv = this.war20Controller.damageBot(
+        hitWarBot.bot,
+        applied,
+        hitWarBot.isHeadshot,
+        this.getPlayerCallsign(),
+        'blue',
+        def.id,
       );
-    } else if (
-      hitCityNpc &&
-      this.citySim &&
-      (candidates.length === 0 || hitCityNpc.dist < candidates[0].dist) &&
-      (hitBarrelIndex < 0 || hitCityNpc.dist < barrelDist)
-    ) {
-      const dmg = Math.max(1, Math.round(effectiveDamage * (hitCityNpc.isHeadshot ? 1.8 : 1.0)));
-      const killed = this.citySim.damageNpc(hitCityNpc.npc, dmg, this.playerPos);
       this.shotsHit++;
-      this.damageDealt += dmg;
-      this.pushFloatingDamage(hitCityNpc.point, dmg, hitCityNpc.isHeadshot, false);
+      this.damageDealt += applied;
+      this.combatTracker.recordWeaponHit(def.id, applied, hitWarBot.isHeadshot, true);
+      this.pushFloatingDamage(hitWarBot.point, applied, hitWarBot.isHeadshot, false);
       this.hitMarkerTimer = 0.14;
-      this.hitMarkerHeadshot = hitCityNpc.isHeadshot;
-      if (killed) this.killMarkerTimer = 0.22;
-      this.sound.playHitMarker(hitCityNpc.isHeadshot, killed);
+      this.hitMarkerHeadshot = hitWarBot.isHeadshot;
+      const killed = killEv !== null;
+      if (killed) {
+        this.killMarkerTimer = 0.24;
+        this.handleWar20PlayerKill(hitWarBot.bot, def.code, def.id, hitWarBot.isHeadshot, false, null);
+      }
+      this.sound.playHitMarker(hitWarBot.isHeadshot, killed);
       this.particleSystem.spawnSurfaceImpact(
-        hitCityNpc.isHeadshot ? 'enemy_crit' : 'enemy_armor',
-        hitCityNpc.point.x,
-        hitCityNpc.point.y,
-        hitCityNpc.point.z,
+        hitWarBot.isHeadshot ? 'enemy_crit' : 'enemy_armor',
+        hitWarBot.point.x,
+        hitWarBot.point.y,
+        hitWarBot.point.z,
         -dir.x,
         0.4,
         -dir.z,
         def.visual.tracerColor,
         impactIntensity,
       );
-      finalBeamEnd = hitCityNpc.point;
+      finalBeamEnd = hitWarBot.point;
     } else if (hitBarrelIndex >= 0 && (candidates.length === 0 || barrelDist < candidates[0].dist)) {
       finalBeamEnd = origin.clone().addScaledVector(dir, barrelDist);
       this.damageBarrel(hitBarrelIndex, effectiveDamage);
@@ -1956,6 +1961,7 @@ export class GameEngine {
       let anyHeadshot = false;
       let anyKill = false;
       const hitsToProcess = Math.min(maxHits, candidates.length);
+      const suit = getEffectiveSuitStats(this.suitUpgrades);
 
       for (let i = 0; i < hitsToProcess; i++) {
         const c = candidates[i];
@@ -1968,7 +1974,7 @@ export class GameEngine {
           dmg *= THREE.MathUtils.lerp(1, def.ballistics.falloffMinRatio, ratio);
         }
         if (c.isHeadshot) {
-          dmg *= def.ballistics.headshotMultiplier * this.modifier.headshotBonusMult;
+          dmg *= def.ballistics.headshotMultiplier * this.modifier.headshotBonusMult * suit.critBonusMult;
         }
         const roundedDmg = Math.max(1, Math.round(dmg));
         const res = this.enemyManager.applyDamage(
@@ -2063,7 +2069,7 @@ export class GameEngine {
       this.decalSystem.spawnBulletDecal(
         worldHit.point,
         worldHit.normal,
-        def.id === 'railgun' ? 0.34 : 0.22,
+        arch === 'railgun' || arch === 'sniper' ? 0.34 : 0.22,
         decalTint,
       );
       this.particleSystem.spawnSurfaceImpact(
@@ -2079,13 +2085,13 @@ export class GameEngine {
       );
     }
 
-    const isRail = def.id === 'railgun';
+    const isHeavyBeam = arch === 'railgun' || arch === 'sniper';
     this.particleSystem.spawnTracerBeam(
       muzzlePos,
       finalBeamEnd,
       def.visual.tracerColor,
-      isRail ? 0.055 : 0.018,
-      isRail ? 0.24 : 0.075,
+      isHeavyBeam ? 0.048 : 0.018,
+      isHeavyBeam ? 0.22 : 0.075,
     );
   }
 
@@ -2184,78 +2190,116 @@ export class GameEngine {
           }
         }
 
-        if (this.enemyManager) {
-          let hitCount = 0;
-          let killCount = 0;
-          for (const e of this.enemyManager.enemies) {
-            if (e.state === 'dead') continue;
-            this._tmpCenter.set(
-              e.position.x,
-              e.archetype.isFlying
-                ? e.rig.bodyGroup.position.y
-                : e.position.y + e.archetype.colliderHeight * 0.5,
-              e.position.z,
-            );
-            const d = det.position.distanceTo(this._tmpCenter);
-            if (d <= det.def.radius) {
-              const t = 1 - d / det.def.radius;
-              const dmg = Math.round(det.def.damage * THREE.MathUtils.lerp(0.35, 1, t));
-              this._tmpPushDir.subVectors(this._tmpCenter, det.position).normalize();
-              const res = this.enemyManager.applyDamage(
-                e,
-                dmg,
-                this._tmpPushDir,
-                true,
-                det.def.shieldDamageMultiplier,
+        if (det.owner === 'player') {
+          if (this.enemyManager) {
+            let hitCount = 0;
+            let killCount = 0;
+            for (const e of this.enemyManager.enemies) {
+              if (e.state === 'dead') continue;
+              this._tmpCenter.set(
+                e.position.x,
+                e.archetype.isFlying
+                  ? e.rig.bodyGroup.position.y
+                  : e.position.y + e.archetype.colliderHeight * 0.5,
+                e.position.z,
               );
-              if (det.def.slowDuration > 0 && !res.killed) {
-                this.enemyManager.applyEmpSlow(e, det.def.slowDuration);
-              }
-              if (res.shieldBroken) {
-                this.sound.playShieldBreak();
-                this.particleSystem.spawnShieldShatter(
-                  this._tmpCenter.x,
-                  this._tmpCenter.y,
-                  this._tmpCenter.z,
+              const d = det.position.distanceTo(this._tmpCenter);
+              if (d <= det.def.radius) {
+                const t = 1 - d / det.def.radius;
+                const dmg = Math.round(det.def.damage * THREE.MathUtils.lerp(0.35, 1, t));
+                this._tmpPushDir.subVectors(this._tmpCenter, det.position).normalize();
+                const res = this.enemyManager.applyDamage(
+                  e,
+                  dmg,
+                  this._tmpPushDir,
+                  true,
+                  det.def.shieldDamageMultiplier,
                 );
+                if (det.def.slowDuration > 0 && !res.killed) {
+                  this.enemyManager.applyEmpSlow(e, det.def.slowDuration);
+                }
+                if (res.shieldBroken) {
+                  this.sound.playShieldBreak();
+                  this.particleSystem.spawnShieldShatter(
+                    this._tmpCenter.x,
+                    this._tmpCenter.y,
+                    this._tmpCenter.z,
+                  );
+                }
+                this.damageDealt += res.appliedDamage;
+                this.combatTracker.recordGrenadeHit(det.kind, res.appliedDamage);
+                this.pushFloatingDamage(this._tmpCenter, res.appliedDamage, false, res.hitShield);
+                hitCount++;
+                if (res.killed) {
+                  killCount++;
+                  this.handleEnemyKilled(e, det.def.code, this.activeWeaponId, false, true, det.kind);
+                }
               }
-              this.damageDealt += res.appliedDamage;
-              this.combatTracker.recordGrenadeHit(det.kind, res.appliedDamage);
-              this.pushFloatingDamage(this._tmpCenter, res.appliedDamage, false, res.hitShield);
-              hitCount++;
+            }
+            if (hitCount > 0) {
+              this.hitMarkerTimer = 0.18;
+              this.hitMarkerHeadshot = false;
+              if (killCount > 0) this.killMarkerTimer = 0.25;
+              this.sound.playHitMarker(false, killCount > 0);
+            }
+          }
+
+          if (this.mode === 'war20' && this.war20Controller) {
+            const kList = this.war20Controller.damageBotsInRadius(
+              det.position,
+              det.def.radius,
+              det.def.damage,
+              'red',
+              this.getPlayerCallsign(),
+              'blue',
+            );
+            for (const kv of kList) {
+              this.handleWar20PlayerKill(
+                null,
+                det.def.code,
+                this.activeWeaponId,
+                false,
+                true,
+                det.kind,
+                kv.victimName,
+              );
+            }
+          }
+
+          if (this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
+            this._tmpCenter.set(
+              this.rivalDuel.position.x,
+              this.rivalDuel.position.y + 1.05,
+              this.rivalDuel.position.z,
+            );
+            const rd = det.position.distanceTo(this._tmpCenter);
+            if (rd <= det.def.radius) {
+              const t = 1 - rd / det.def.radius;
+              const dmg = Math.round(det.def.damage * THREE.MathUtils.lerp(0.35, 1, t));
+              const res = this.rivalDuel.applyDamage(dmg, false);
+              if (det.kind === 'emp' && !res.killed) {
+                this.rivalDuel.applyEmpSlow(det.def.slowDuration);
+              }
+              this.damageDealt += dmg;
+              this.combatTracker.recordGrenadeHit(det.kind, dmg);
+              this.pushFloatingDamage(this._tmpCenter, dmg, false, res.shieldHit);
+              this.hitMarkerTimer = 0.18;
+              if (res.killed) this.killMarkerTimer = 0.25;
+              this.sound.playHitMarker(false, res.killed);
               if (res.killed) {
-                killCount++;
-                this.handleEnemyKilled(e, det.def.code, this.activeWeaponId, false, true, det.kind);
+                this.handleRivalKilledInDuel(det.def.code, this.activeWeaponId, false, true, det.kind);
               }
             }
           }
-          if (hitCount > 0) {
-            this.hitMarkerTimer = 0.18;
-            this.hitMarkerHeadshot = false;
-            if (killCount > 0) this.killMarkerTimer = 0.25;
-            this.sound.playHitMarker(false, killCount > 0);
-          }
-        }
-
-        if (this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
-          this._tmpCenter.set(
-            this.rivalDuel.position.x,
-            this.rivalDuel.position.y + 1.05,
-            this.rivalDuel.position.z,
-          );
-          const rd = det.position.distanceTo(this._tmpCenter);
-          if (rd <= det.def.radius) {
-            const t = 1 - rd / det.def.radius;
-            const dmg = Math.round(det.def.damage * THREE.MathUtils.lerp(0.35, 1, t));
-            const res = this.rivalDuel.applyDamage(dmg, false);
-            this.damageDealt += dmg;
-            this.combatTracker.recordGrenadeHit(det.kind, dmg);
-            this.pushFloatingDamage(this._tmpCenter, dmg, false, res.shieldHit);
-            this.hitMarkerTimer = 0.18;
-            if (res.killed) this.killMarkerTimer = 0.25;
-            this.sound.playHitMarker(false, res.killed);
-            if (res.killed) {
-              this.handleRivalKilledInDuel(det.def.code, this.activeWeaponId, false, true, det.kind);
+        } else if (det.owner === 'rival' || det.owner === 'enemy') {
+          if (dist < det.def.radius) {
+            const t = 1 - dist / det.def.radius;
+            const enemyGrenadeDmg = Math.round(det.def.damage * 0.42 * THREE.MathUtils.lerp(0.3, 1, t));
+            if (det.kind === 'emp') {
+              this.playerEmpSlowTimer = Math.max(this.playerEmpSlowTimer, det.def.slowDuration * 0.65);
+            }
+            if (enemyGrenadeDmg > 2) {
+              this.damagePlayer(enemyGrenadeDmg, det.position.x, det.position.z);
             }
           }
         }
@@ -2272,8 +2316,8 @@ export class GameEngine {
           }
         }
 
-        // Mild self-damage only from Frag
-        if (det.kind === 'frag' && dist < det.def.radius * 0.65) {
+        // Mild self-damage only from Player Frag
+        if (det.owner === 'player' && det.kind === 'frag' && dist < det.def.radius * 0.65) {
           const selfDmg = Math.round((1 - dist / det.def.radius) * 24);
           if (selfDmg > 2) {
             this.damagePlayer(selfDmg, det.position.x, det.position.z);
@@ -2281,25 +2325,56 @@ export class GameEngine {
         }
       },
       (fireTick) => {
-        if (!this.enemyManager) return;
-        for (const e of this.enemyManager.enemies) {
-          if (e.state === 'dead') continue;
-          const dx = e.position.x - fireTick.center.x;
-          const dz = e.position.z - fireTick.center.z;
-          const dy = Math.abs(e.position.y - fireTick.center.y);
+        if (fireTick.owner === 'rival' || fireTick.owner === 'enemy') {
+          const dx = this.playerPos.x - fireTick.center.x;
+          const dz = this.playerPos.z - fireTick.center.z;
+          const dy = Math.abs(this.playerPos.y - fireTick.center.y);
           if (dx * dx + dz * dz <= fireTick.radius * fireTick.radius && dy < 3.4) {
-            const res = this.enemyManager.applyDamage(
-              e,
-              fireTick.damage,
-              this._upAxis,
-              true,
-              1.0,
-            );
-            this.damageDealt += res.appliedDamage;
-            this.combatTracker.recordGrenadeHit('thermite', res.appliedDamage);
-            if (res.killed) {
-              this.handleEnemyKilled(e, GRENADES.thermite.code, this.activeWeaponId, false, true, 'thermite');
+            this.damagePlayer(Math.max(1, Math.round(fireTick.damage * 0.45)), fireTick.center.x, fireTick.center.z);
+          }
+          return;
+        }
+        if (this.enemyManager) {
+          for (const e of this.enemyManager.enemies) {
+            if (e.state === 'dead') continue;
+            const dx = e.position.x - fireTick.center.x;
+            const dz = e.position.z - fireTick.center.z;
+            const dy = Math.abs(e.position.y - fireTick.center.y);
+            if (dx * dx + dz * dz <= fireTick.radius * fireTick.radius && dy < 3.4) {
+              const res = this.enemyManager.applyDamage(
+                e,
+                fireTick.damage,
+                this._upAxis,
+                true,
+                1.0,
+              );
+              this.damageDealt += res.appliedDamage;
+              this.combatTracker.recordGrenadeHit('thermite', res.appliedDamage);
+              if (res.killed) {
+                this.handleEnemyKilled(e, GRENADES.thermite.code, this.activeWeaponId, false, true, 'thermite');
+              }
             }
+          }
+        }
+        if (this.mode === 'war20' && this.war20Controller) {
+          const kList = this.war20Controller.damageBotsInRadius(
+            fireTick.center,
+            fireTick.radius,
+            fireTick.damage,
+            'red',
+            this.getPlayerCallsign(),
+            'blue',
+          );
+          for (const kv of kList) {
+            this.handleWar20PlayerKill(
+              null,
+              GRENADES.thermite.code,
+              this.activeWeaponId,
+              false,
+              true,
+              'thermite',
+              kv.victimName,
+            );
           }
         }
         if (this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
@@ -2355,6 +2430,30 @@ export class GameEngine {
           if (dist < e.archetype.colliderRadius + 0.35) {
             impacted = true;
             break;
+          }
+        }
+        if (!impacted && this.mode === 'war20' && this.war20Controller) {
+          for (const bot of this.war20Controller.bots) {
+            if (!bot.alive || bot.team !== 'red') continue;
+            const dist = Math.hypot(
+              impactPoint.x - bot.pos.x,
+              impactPoint.y - (bot.pos.y + 1.0),
+              impactPoint.z - bot.pos.z,
+            );
+            if (dist < 1.15) {
+              impacted = true;
+              break;
+            }
+          }
+        }
+        if (!impacted && this.mode === 'duel' && this.rivalDuel && this.rivalDuel.alive) {
+          const dist = Math.hypot(
+            impactPoint.x - this.rivalDuel.position.x,
+            impactPoint.y - (this.rivalDuel.position.y + 1.0),
+            impactPoint.z - this.rivalDuel.position.z,
+          );
+          if (dist < 1.15) {
+            impacted = true;
           }
         }
       }
@@ -2602,21 +2701,25 @@ export class GameEngine {
       }
     }
 
-    if (this.builtOpenWorld && this.citySim) {
-      for (const fp of this.builtOpenWorld.fuelPumps) {
-        if (fp.destroyed) continue;
-        this._tmpPosA.set(fp.def.x, fp.def.y + 1.0, fp.def.z);
-        if (this._tmpPosA.distanceTo(center) < radius * 0.9) {
-          this.citySim.damageFuelPump(fp, 999);
-        }
-      }
-      for (const npc of [...this.citySim.policeUnits, ...this.citySim.npcs]) {
-        if (!npc.alive) continue;
-        const d = npc.pos.distanceTo(center);
-        if (d <= radius) {
-          const t = 1 - d / radius;
-          this.citySim.damageNpc(npc, Math.round(maxDamage * THREE.MathUtils.lerp(minRatio, 1, t)), center);
-        }
+    if (this.mode === 'war20' && this.war20Controller) {
+      const kList = this.war20Controller.damageBotsInRadius(
+        center,
+        radius,
+        maxDamage,
+        'red',
+        this.getPlayerCallsign(),
+        'blue',
+      );
+      for (const kv of kList) {
+        this.handleWar20PlayerKill(
+          null,
+          weaponDef?.code ?? 'AR-40',
+          weaponDef?.id ?? this.activeWeaponId,
+          false,
+          isBarrel,
+          null,
+          kv.victimName,
+        );
       }
     }
 
@@ -2722,14 +2825,27 @@ export class GameEngine {
     );
     this.score += points;
 
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
     const creditGain = Math.round(
       enemy.archetype.creditReward *
         (isHeadshot ? 1.2 : 1.0) *
         (isSlidingKill ? 1.15 : 1.0) *
         this.difficulty.creditMultiplier *
-        this.modifier.creditMultiplier,
+        this.modifier.creditMultiplier *
+        suit.creditBonusMult,
     );
     this.awardCredits(creditGain);
+
+    if (suit.killSiphonAmount > 0 && !this.matchEnded) {
+      const shieldNeed = Math.max(0, this.maxShield - this.shield);
+      const shieldGain = Math.min(shieldNeed, suit.killSiphonAmount);
+      this.shield += shieldGain;
+      const remHp = suit.killSiphonAmount - shieldGain;
+      if (remHp > 0 && this.health < this.maxHealth) {
+        this.health = Math.min(this.maxHealth, this.health + remHp);
+      }
+      this.healFlashTimer = 0.2;
+    }
 
     if (isSlidingKill && isHeadshot) {
       this.triggerCallout('Kinetic Slide Headshot +15% CR');
@@ -2784,7 +2900,7 @@ export class GameEngine {
   }
 
   private damagePlayer(amount: number, sourceX: number, sourceZ: number): void {
-    if (this.matchEnded || this.activeCutscene) return;
+    if (this.matchEnded) return;
     this.timeSinceLastDamage = 0;
     this.damageTaken += amount;
     this.damageFlashTimer = 0.28;
@@ -2872,8 +2988,40 @@ export class GameEngine {
         return;
       }
 
-      if (this.mode === 'open_world') {
-        this.respawnPlayerAtCampaignCheckpoint();
+      if (this.mode === 'war20' && this.war20Controller) {
+        if (this.war20RespawnTimer > 0) return;
+        this.war20Controller.blueTickets = Math.max(0, this.war20Controller.blueTickets - 1);
+        this.war20Controller.redKills++;
+        this.killFeed.unshift({
+          id: this.nextEventId++,
+          killerName: 'RED VANGUARD',
+          killerTeam: 'hostile',
+          victimName: this.getPlayerCallsign(),
+          victimTeam: 'player',
+          weaponId: 'carbine',
+          weaponName: 'AR-40',
+          sourceKind: 'weapon',
+          enemyName: this.getPlayerCallsign(),
+          isHeadshot: false,
+          isExplosive: false,
+          isSlidingKill: false,
+          isAirborneKill: false,
+          creditsAwarded: 0,
+          timestamp: performance.now(),
+        });
+        if (this.killFeed.length > 6) this.killFeed.length = 6;
+
+        if (this.war20Controller.blueTickets <= 0) {
+          this.finishMatch(false);
+        } else {
+          this.war20RespawnTimer = 3.0;
+          this.fireHeld = false;
+          this.adsHeld = false;
+          this.isAds = false;
+          this.isAimingGrenade = false;
+          this.showWaveBanner('KIA — REDEPLOYING', 'Respawning at Blue FOB in 3s');
+          this.emitHudSnapshot();
+        }
         return;
       }
 
@@ -2944,13 +3092,15 @@ export class GameEngine {
           this.pushStatusNotification('shield', 'Shield Cell Absorbed', `+${boost} Shield Charge`, 2400);
           consumed = true;
         } else if (pk.def.kind === 'ammo') {
-          for (const id of WEAPON_ORDER) {
-            const st = this.weaponStates.get(id)!;
-            const eff = getEffectiveWeaponStats(WEAPONS[id], this.weaponUpgrades[id]);
+          const suit = getEffectiveSuitStats(this.suitUpgrades);
+          for (const id of ALL_WEAPON_ORDER) {
+            const st = this.weaponStates.get(id);
+            if (!st || !st.unlocked) continue;
+            const eff = this.getActiveStats(id);
             if (st.reserveAmmo < eff.maxReserve) {
               st.reserveAmmo = Math.min(
                 eff.maxReserve,
-                st.reserveAmmo + Math.ceil(eff.magazineSize * 1.25),
+                st.reserveAmmo + Math.ceil(eff.magazineSize * 1.25 * suit.ammoPickupMult),
               );
               consumed = true;
             }
@@ -3156,43 +3306,6 @@ export class GameEngine {
   }
 
   private updateCameraTransform(dt: number): void {
-    if (this.activeCutscene) return;
-
-    if (this.activeVehicle) {
-      const vSpec = VEHICLE_SPECS[this.activeVehicle.kind];
-      const targetFov = this.keys[this.settings.keybinds.sprint] && this.activeVehicle.boostMeter > 0.1
-        ? this.settings.fov + 9
-        : this.settings.fov + 3;
-      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 10, dt);
-        this.camera.updateProjectionMatrix();
-      }
-
-      const behindDist = vSpec.cameraDist;
-      const heightOff = vSpec.cameraHeight;
-      const lookYaw = this.activeVehicle.yaw;
-      const desiredX = this.activeVehicle.position.x + Math.sin(lookYaw) * behindDist;
-      const desiredZ = this.activeVehicle.position.z + Math.cos(lookYaw) * behindDist;
-      const groundAtCam = getOpenWorldTerrainHeight(desiredX, desiredZ);
-      const desiredY = Math.max(groundAtCam + 1.4, this.activeVehicle.position.y + heightOff);
-
-      if (this.vehicleCamPos.lengthSq() < 0.01) {
-        this.vehicleCamPos.set(desiredX, desiredY, desiredZ);
-      } else {
-        this.vehicleCamPos.x = THREE.MathUtils.damp(this.vehicleCamPos.x, desiredX, 10, dt);
-        this.vehicleCamPos.y = THREE.MathUtils.damp(this.vehicleCamPos.y, desiredY, 10, dt);
-        this.vehicleCamPos.z = THREE.MathUtils.damp(this.vehicleCamPos.z, desiredZ, 10, dt);
-      }
-
-      this.camera.position.copy(this.vehicleCamPos);
-      this.camera.lookAt(
-        this.activeVehicle.position.x - Math.sin(lookYaw) * 6,
-        this.activeVehicle.position.y + 1.5,
-        this.activeVehicle.position.z - Math.cos(lookYaw) * 6,
-      );
-      return;
-    }
-
     const def = WEAPONS[this.activeWeaponId];
 
     // Sub-stepped spring-damper landing compression dip (unconditionally stable across frame hitches)
@@ -3212,8 +3325,9 @@ export class GameEngine {
 
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     const speedFov = Math.min(6.5, Math.max(0, horizSpeed - 9.0) * 0.45);
+    const camEff = this.getActiveStats(this.activeWeaponId);
     const targetFov = this.isAds
-      ? def.handling.adsFov
+      ? camEff.adsFov
       : this.isSliding
         ? this.settings.fov + 11
         : this.dashImpulseTimer > 0
@@ -3240,8 +3354,7 @@ export class GameEngine {
 
   private startReload(): void {
     if (this.isReloading) return;
-    const def = WEAPONS[this.activeWeaponId];
-    const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[this.activeWeaponId]);
+    const eff = this.getActiveStats(this.activeWeaponId);
     const state = this.weaponStates.get(this.activeWeaponId)!;
     if (state.magAmmo >= eff.magazineSize || state.reserveAmmo <= 0) return;
 
@@ -3255,7 +3368,7 @@ export class GameEngine {
     this.reloadTotal =
       eff.reloadTime * tacticalScale * (this.overdriveRemaining > 0 ? 0.65 : 1.0);
     this.reloadTimer = this.reloadTotal;
-    this.sound.playReloadStart(this.activeWeaponId);
+    this.sound.playReloadStart(this.activeWeaponId, this.reloadTotal, isEmptyReload);
     this.weaponController.triggerReload(this.reloadTotal, isEmptyReload);
     if (wasAds) {
       this.emitHudSnapshot();
@@ -3264,8 +3377,7 @@ export class GameEngine {
 
   private finishReload(): void {
     this.isReloading = false;
-    const def = WEAPONS[this.activeWeaponId];
-    const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[this.activeWeaponId]);
+    const eff = this.getActiveStats(this.activeWeaponId);
     const state = this.weaponStates.get(this.activeWeaponId)!;
     const needed = eff.magazineSize - state.magAmmo;
     const transfer = Math.min(needed, state.reserveAmmo);
@@ -3278,17 +3390,18 @@ export class GameEngine {
     const st = this.weaponStates.get(id);
     if (!st || !st.unlocked) return;
 
+    this.activeHotbarKind = 'weapon';
     if (id === this.activeWeaponId) {
       if (this.isAimingGrenade || this.isGrenadeEquipped) {
         this.isGrenadeEquipped = false;
         this.isAimingGrenade = false;
         this.sound.playWeaponSwitch();
-        this.emitHudSnapshot();
       }
+      this.emitHudSnapshot();
       return;
     }
 
-    const eff = getEffectiveWeaponStats(WEAPONS[id], this.weaponUpgrades[id]);
+    const eff = this.getActiveStats(id);
     this.activeWeaponId = id;
     this.isReloading = false;
     this.reloadTimer = 0;
@@ -3307,6 +3420,56 @@ export class GameEngine {
     this.emitHudSnapshot();
   }
 
+  public selectHotbarSlot(slotIndex: number): void {
+    if (this.mode === 'war20') return;
+    const item = this.hotbarOrder[slotIndex] ?? DEFAULT_HOTBAR_ORDER[slotIndex];
+    if (!item) return;
+
+    if (item === 'gun0' || item === 'gun1' || item === 'gun2') {
+      const gunIdx = item === 'gun0' ? 0 : item === 'gun1' ? 1 : 2;
+      const weaponId = this.normalSelectedGuns[gunIdx];
+      if (weaponId && this.weaponStates.get(weaponId)?.unlocked) {
+        this.switchWeapon(weaponId);
+      }
+      return;
+    }
+
+    if (item === 'grenade') {
+      this.activeHotbarKind = 'grenade';
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.isInspecting = false;
+      this.inspectTimer = 0;
+      this.isAds = false;
+      this.adsHeld = false;
+      this.fireHeld = false;
+      this.isGrenadeEquipped = true;
+      this.isAimingGrenade = this.grenadeCount > 0;
+      if (this.grenadeCount > 0) {
+        this.sound.playGrenadePin();
+      } else {
+        this.sound.playWeaponSwitch();
+      }
+      this.emitHudSnapshot();
+      return;
+    }
+
+    if (item === 'knife') {
+      this.activeHotbarKind = 'knife';
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.isInspecting = false;
+      this.inspectTimer = 0;
+      this.isAds = false;
+      this.adsHeld = false;
+      this.fireHeld = false;
+      this.isGrenadeEquipped = false;
+      this.isAimingGrenade = false;
+      this.sound.playWeaponSwitch();
+      this.emitHudSnapshot();
+    }
+  }
+
   public toggleGrenadeEquip(): void {
     if (this.grenadeCount <= 0) {
       this.isGrenadeEquipped = false;
@@ -3318,6 +3481,7 @@ export class GameEngine {
     if (this.isAimingGrenade) {
       this.isGrenadeEquipped = false;
       this.isAimingGrenade = false;
+      this.activeHotbarKind = 'weapon';
       this.sound.playWeaponSwitch();
     } else {
       this.isReloading = false;
@@ -3327,6 +3491,7 @@ export class GameEngine {
       this.isAds = false;
       this.isGrenadeEquipped = true;
       this.isAimingGrenade = true;
+      this.activeHotbarKind = 'grenade';
       this.sound.playGrenadePin();
     }
     this.emitHudSnapshot();
@@ -3345,6 +3510,7 @@ export class GameEngine {
     if (this.grenadeCount <= 0) {
       this.isAimingGrenade = false;
       this.isGrenadeEquipped = false;
+      this.sound.playDryFire();
       this.emitHudSnapshot();
       return;
     }
@@ -3371,10 +3537,14 @@ export class GameEngine {
 
     if (fromClick && this.isGrenadeEquipped && this.grenadeCount > 0) {
       this.isAimingGrenade = true;
+    } else if (this.activeHotbarKind === 'grenade' && this.isGrenadeEquipped) {
+      this.isAimingGrenade = false;
+      this.isGrenadeEquipped = true;
     } else {
       this.isAimingGrenade = false;
       this.isGrenadeEquipped = false;
       this.grenadeRecoverTimer = 0.22;
+      this.activeHotbarKind = 'weapon';
     }
     this.emitHudSnapshot();
   }
@@ -3442,9 +3612,12 @@ export class GameEngine {
     }
 
     if (victory) {
-      const victoryBonus = Math.round(
-        120 * this.difficulty.creditMultiplier * this.modifier.creditMultiplier,
-      );
+      const victoryBonus =
+        this.mode === 'duel'
+          ? Math.round(120 * this.duelDifficulty.creditMultiplier)
+          : this.mode === 'war20'
+            ? Math.round(180 * this.difficulty.creditMultiplier)
+            : Math.round(120 * this.difficulty.creditMultiplier * this.modifier.creditMultiplier);
       this.awardCredits(victoryBonus);
     }
 
@@ -3452,6 +3625,7 @@ export class GameEngine {
       sectorId: this.sector.id,
       mode: this.mode,
       difficulty: this.difficulty.id,
+      duelDifficultyLabel: this.mode === 'duel' ? this.duelDifficulty.label : undefined,
       modifierId: this.modifier.id,
       score: this.score,
       creditsEarned: this.creditsEarned,
@@ -3474,6 +3648,17 @@ export class GameEngine {
               playerWins: this.duelPlayerScore,
               rivalWins: this.duelRivalScore,
               roundsToWin: this.duelRoundsToWin,
+              difficultyLabel: this.duelDifficulty.label,
+            }
+          : undefined,
+      war20Summary:
+        this.mode === 'war20' && this.war20Controller
+          ? {
+              blueTickets: this.war20Controller.blueTickets,
+              redTickets: this.war20Controller.redTickets,
+              blueKills: this.war20Controller.blueKills,
+              redKills: this.war20Controller.redKills,
+              equippedWeaponId: this.activeWeaponId,
             }
           : undefined,
     });
@@ -3484,7 +3669,7 @@ export class GameEngine {
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     const spreadPx = Math.round(this.smoothedCrosshairSpreadPx);
 
-    const radarRange = this.mode === 'open_world' ? 110 : 34;
+    const radarRange = this.mode === 'war20' ? 190 : 34;
     const radarBlips: RadarBlip[] = [];
     const cosY = Math.cos(this.yaw);
     const sinY = Math.sin(this.yaw);
@@ -3505,6 +3690,48 @@ export class GameEngine {
           kind: e.archetype.isBoss ? 'boss' : 'enemy',
           color: e.archetype.isBoss ? '#FACC15' : '#EF4444',
           isElevated: Math.abs(e.position.y - this.playerPos.y) > 2.2,
+        });
+      }
+    }
+
+    if (this.mode === 'war20' && this.war20Controller) {
+      const uavActive = this.war20UavRemaining > 0;
+      const effectiveRadarRange = uavActive ? 420 : radarRange;
+      for (const bot of this.war20Controller.bots) {
+        if (!bot.alive) continue;
+        if (bot.team === 'red' && !uavActive) {
+          const distSq =
+            (bot.pos.x - this.playerPos.x) ** 2 + (bot.pos.z - this.playerPos.z) ** 2;
+          if (distSq > 220 * 220) continue;
+        }
+        const dx = bot.pos.x - this.playerPos.x;
+        const dz = bot.pos.z - this.playerPos.z;
+        const rx = (dx * cosY - dz * sinY) / effectiveRadarRange;
+        const rz = (dx * sinY + dz * cosY) / effectiveRadarRange;
+        const mag = Math.hypot(rx, rz);
+        const clampedX = mag > 0.94 ? (rx / mag) * 0.94 : rx;
+        const clampedZ = mag > 0.94 ? (rz / mag) * 0.94 : rz;
+        radarBlips.push({
+          x: clampedX,
+          z: clampedZ,
+          kind: bot.team === 'blue' ? 'ally' : 'enemy',
+          color: bot.team === 'blue' ? '#38BDF8' : uavActive ? '#FBBF24' : '#EF4444',
+          isElevated: Math.abs(bot.pos.y - this.playerPos.y) > 4.5,
+        });
+      }
+      for (const sec of this.war20Controller.sectors) {
+        const dx = sec.x - this.playerPos.x;
+        const dz = sec.z - this.playerPos.z;
+        const rx = (dx * cosY - dz * sinY) / effectiveRadarRange;
+        const rz = (dx * sinY + dz * cosY) / effectiveRadarRange;
+        const mag = Math.hypot(rx, rz);
+        radarBlips.push({
+          x: mag > 0.92 ? (rx / mag) * 0.92 : rx,
+          z: mag > 0.92 ? (rz / mag) * 0.92 : rz,
+          kind: 'waypoint',
+          color:
+            sec.owner === 'blue' ? '#38BDF8' : sec.owner === 'red' ? '#EF4444' : '#FACC15',
+          isElevated: false,
         });
       }
     }
@@ -3548,74 +3775,6 @@ export class GameEngine {
       }
     }
 
-    if (this.builtOpenWorld) {
-      for (const veh of this.builtOpenWorld.vehicles) {
-        if (veh.occupied) continue;
-        const dx = veh.position.x - this.playerPos.x;
-        const dz = veh.position.z - this.playerPos.z;
-        const rx = (dx * cosY - dz * sinY) / radarRange;
-        const rz = (dx * sinY + dz * cosY) / radarRange;
-        if (rx * rx + rz * rz <= 0.95) {
-          radarBlips.push({
-            x: rx,
-            z: rz,
-            kind: veh.isPoliceUnit ? 'police' : 'vehicle',
-            color: veh.isPoliceUnit ? '#60A5FA' : veh.kind === 'bus' ? '#FBBF24' : '#38BDF8',
-            isElevated: false,
-          });
-        }
-      }
-      for (const inter of CITY_INTERIORS) {
-        if (inter.kind === 'suburban_house') continue;
-        const dx = inter.center.x - this.playerPos.x;
-        const dz = inter.center.z - this.playerPos.z;
-        const rx = (dx * cosY - dz * sinY) / radarRange;
-        const rz = (dx * sinY + dz * cosY) / radarRange;
-        const mag = Math.hypot(rx, rz);
-        radarBlips.push({
-          x: mag > 0.94 ? (rx / mag) * 0.94 : rx,
-          z: mag > 0.94 ? (rz / mag) * 0.94 : rz,
-          kind: 'shop',
-          color: inter.accentHex,
-          isElevated: false,
-        });
-      }
-      if (this.citySim) {
-        for (const cop of this.citySim.policeUnits) {
-          if (!cop.alive) continue;
-          const dx = cop.pos.x - this.playerPos.x;
-          const dz = cop.pos.z - this.playerPos.z;
-          const rx = (dx * cosY - dz * sinY) / radarRange;
-          const rz = (dx * sinY + dz * cosY) / radarRange;
-          const mag = Math.hypot(rx, rz);
-          radarBlips.push({
-            x: mag > 0.94 ? (rx / mag) * 0.94 : rx,
-            z: mag > 0.94 ? (rz / mag) * 0.94 : rz,
-            kind: 'police',
-            color: '#3B82F6',
-            isElevated: false,
-          });
-        }
-      }
-      if (!this.activeMission && this.activeCampaignSlot) {
-        for (const mb of this.builtOpenWorld.missionBeacons) {
-          if (!mb.group.visible) continue;
-          const dx = mb.pos.x - this.playerPos.x;
-          const dz = mb.pos.z - this.playerPos.z;
-          const rx = (dx * cosY - dz * sinY) / radarRange;
-          const rz = (dx * sinY + dz * cosY) / radarRange;
-          const mag = Math.hypot(rx, rz);
-          radarBlips.push({
-            x: mag > 0.94 ? (rx / mag) * 0.94 : rx,
-            z: mag > 0.94 ? (rz / mag) * 0.94 : rz,
-            kind: 'mission',
-            color: '#F59E0B',
-            isElevated: false,
-          });
-        }
-      }
-    }
-
     for (const gr of this.grenadeSystem.activeGrenades) {
       const dx = gr.position.x - this.playerPos.x;
       const dz = gr.position.z - this.playerPos.z;
@@ -3627,6 +3786,23 @@ export class GameEngine {
           z: rz,
           kind: 'grenade',
           color: gr.def.accentHexStr,
+          isElevated: false,
+        });
+      }
+    }
+
+    if (this.mode !== 'war20') {
+      for (const sk of this.stuckKnives) {
+        const dx = sk.position.x - this.playerPos.x;
+        const dz = sk.position.z - this.playerPos.z;
+        const rx = (dx * cosY - dz * sinY) / radarRange;
+        const rz = (dx * sinY + dz * cosY) / radarRange;
+        const mag = Math.hypot(rx, rz);
+        radarBlips.push({
+          x: mag > 0.94 ? (rx / mag) * 0.94 : rx,
+          z: mag > 0.94 ? (rz / mag) * 0.94 : rz,
+          kind: 'knife',
+          color: '#22D3EE',
           isElevated: false,
         });
       }
@@ -3657,11 +3833,13 @@ export class GameEngine {
         ? {
             rivalName: this.rivalDuel.persona.callsign,
             rivalTitle: this.rivalDuel.persona.title,
+            difficultyLabel: this.duelDifficulty.label,
             rivalWeaponId: this.rivalDuel.activeWeaponId,
             rivalHp: Math.ceil(this.rivalDuel.hp),
             rivalMaxHp: this.rivalDuel.maxHp,
             rivalShield: Math.ceil(this.rivalDuel.shield),
             rivalMaxShield: this.rivalDuel.maxShield,
+            rivalIsSliding: this.rivalDuel.isSliding,
             playerWins: this.duelPlayerScore,
             rivalWins: this.duelRivalScore,
             roundsToWin: this.duelRoundsToWin,
@@ -3672,19 +3850,52 @@ export class GameEngine {
           }
         : null;
 
-    const activeDialogue = this.radioVoice.getActiveHud();
-    const openWorldHud = this.buildOpenWorldHudState(w, h);
-    const cutsceneHud: ActiveCutsceneHud | null = this.activeCutscene
-      ? {
-          title: this.activeCutscene.script.title,
-          locationLabel: this.activeCutscene.script.locationLabel,
-          progress: Math.min(
-            1,
-            this.activeCutscene.elapsed / Math.max(0.5, this.activeCutscene.totalDuration),
-          ),
-          dialogue: activeDialogue,
-        }
-      : null;
+    const war20Hud = this.buildWar20HudState();
+    const resolvedHotbarKind: ActiveHotbarKind =
+      this.mode === 'war20' ? 'weapon' : this.activeHotbarKind;
+
+    const hotbarSlots = this.hotbarOrder.map((item, slotIndex) => {
+      if (item === 'knife') {
+        return {
+          slotIndex,
+          item,
+          kind: 'knife' as ActiveHotbarKind,
+          label: 'K-TAC BLADE',
+          sublabel: 'LMB Throw · RMB Stab',
+          ammoCount: this.throwingKnifeCount,
+          maxAmmo: this.maxThrowingKnives,
+          isActive: resolvedHotbarKind === 'knife',
+        };
+      }
+      if (item === 'grenade') {
+        const gDef = GRENADES[this.activeGrenadeId];
+        return {
+          slotIndex,
+          item,
+          kind: 'grenade' as ActiveHotbarKind,
+          label: gDef.code,
+          sublabel: gDef.name,
+          ammoCount: this.grenadeCount,
+          maxAmmo: this.maxGrenades,
+          isActive: resolvedHotbarKind === 'grenade',
+        };
+      }
+      const gunIdx = item === 'gun0' ? 0 : item === 'gun1' ? 1 : 2;
+      const wid = this.normalSelectedGuns[gunIdx] ?? 'carbine';
+      const wDef = WEAPONS[wid];
+      const st = this.weaponStates.get(wid);
+      return {
+        slotIndex,
+        item,
+        kind: 'weapon' as ActiveHotbarKind,
+        weaponId: wid,
+        label: wDef.code,
+        sublabel: wDef.name,
+        ammoCount: st?.magAmmo ?? 0,
+        maxAmmo: st?.reserveAmmo ?? 0,
+        isActive: resolvedHotbarKind === 'weapon' && this.activeWeaponId === wid,
+      };
+    });
 
     const snapshot: HudSnapshot = {
       mode: this.mode,
@@ -3720,7 +3931,11 @@ export class GameEngine {
           : 0,
       overdriveRemaining: this.overdriveRemaining,
       activeWeaponId: this.activeWeaponId,
-      weapons: WEAPON_ORDER.map((id) => ({ ...this.weaponStates.get(id)! })),
+      activeScopeMode: this.getActiveStats(this.activeWeaponId).scopeMode,
+      activeOpticShortName: this.getActiveStats(this.activeWeaponId).opticShortName,
+      activeHotbarKind: resolvedHotbarKind,
+      hotbarSlots,
+      weapons: ALL_WEAPON_ORDER.map((id) => ({ ...this.weaponStates.get(id)! })),
       activeGrenadeId: this.activeGrenadeId,
       grenadeCount: this.grenadeCount,
       maxGrenades: this.maxGrenades,
@@ -3729,6 +3944,9 @@ export class GameEngine {
           ? this.grenadeRechargeTimer / Math.max(0.5, this.grenadeRechargeTime)
           : 1,
       isAimingGrenade: this.isAimingGrenade,
+      throwingKnifeCount: this.mode === 'war20' ? 0 : this.throwingKnifeCount,
+      maxThrowingKnives: this.mode === 'war20' ? 0 : this.maxThrowingKnives,
+      knifeCooldownRatio: Math.max(0, Math.min(1, 1 - this.knifeMeleeCooldown / 0.55)),
       currentSpreadPx: spreadPx,
       hitMarkerTimer: this.hitMarkerTimer,
       hitMarkerHeadshot: this.hitMarkerHeadshot,
@@ -3746,7 +3964,7 @@ export class GameEngine {
       waveBannerText: this.waveBannerText,
       waveBannerSubtext: this.waveBannerSubtext,
       calloutText: this.calloutText,
-      interactionPrompt: this.nearbyInteraction?.promptText ?? null,
+      interactionPrompt: this.computeInteractionPrompt(),
       pointerLocked: this.pointerLocked,
       fps: this.currentFps,
       elapsedSeconds: this.elapsedSeconds,
@@ -3767,7 +3985,7 @@ export class GameEngine {
       floatingDamages: projectedDamages,
       activeBoss: boss
         ? {
-            name: this.activeMissionBossName ?? boss.archetype.name,
+            name: boss.archetype.name,
             hp: boss.hp,
             maxHp: boss.maxHp,
             shield: boss.shield,
@@ -3775,19 +3993,25 @@ export class GameEngine {
           }
         : null,
       duelState,
-      openWorld: openWorldHud,
-      activeDialogue,
-      cutscene: cutsceneHud,
+      war20: war20Hud,
     };
 
     this.callbacks.onHudUpdate(snapshot);
+  }
+
+  private getActiveStats(id: WeaponId) {
+    const att =
+      this.mode === 'war20'
+        ? (this.war20Attachments[id] ?? getDefaultAttachmentsForWeapon(id))
+        : (this.normalAttachments[id] ?? getDefaultAttachmentsForWeapon(id));
+    return getEffectiveWeaponStats(WEAPONS[id], this.weaponUpgrades[id], att);
   }
 
   private getPlayerCallsign(): string {
     return this.settings.playerCallsign?.trim().toUpperCase() || 'VIPER-1';
   }
 
-  private resetPlayerLoadoutAndVitals(): void {
+  private resetPlayerLoadoutAndVitals(singleWeaponId?: WeaponId): void {
     const suit = getEffectiveSuitStats(this.suitUpgrades);
     this.maxDashCharges = suit.maxDashCharges;
     this.dashCharges = suit.maxDashCharges;
@@ -3812,28 +4036,54 @@ export class GameEngine {
     this.isGrenadeEquipped = false;
     this.grenadeRecoverTimer = 0;
 
+    // Clear lingering thrown/stuck knives between rounds/starts
+    for (const tk of this.thrownKnives) this.scene.remove(tk.mesh);
+    this.thrownKnives = [];
+    for (const sk of this.stuckKnives) this.scene.remove(sk.mesh);
+    this.stuckKnives = [];
+    this.knifeMeleeCooldown = 0;
+
+    const isSingleGun = this.mode === 'war20';
+    this.throwingKnifeCount = isSingleGun ? 0 : this.maxThrowingKnives;
+
+    const validLoadout =
+      this.normalSelectedGuns.length === 3
+        ? this.normalSelectedGuns
+        : (['carbine', 'shotgun', 'railgun'] as [WeaponId, WeaponId, WeaponId]);
+    const chosen: WeaponId = isSingleGun ? (singleWeaponId ?? 'carbine') : validLoadout[0];
+
     this.weaponStates.clear();
-    for (const id of WEAPON_ORDER) {
-      const def = WEAPONS[id];
-      const eff = getEffectiveWeaponStats(def, this.weaponUpgrades[id]);
-      const isOwned =
-        this.mode === 'open_world' && this.activeCampaignSlot
-          ? this.activeCampaignSlot.ownedWeapons.includes(id)
-          : true;
+    for (const id of ALL_WEAPON_ORDER) {
+      const eff = this.getActiveStats(id);
+      const isUnlocked = isSingleGun ? id === chosen : validLoadout.includes(id);
       this.weaponStates.set(id, {
         id,
         magAmmo: eff.magazineSize,
         reserveAmmo: eff.startingReserve,
-        unlocked: isOwned,
+        unlocked: isUnlocked,
       });
     }
-    this.activeWeaponId = 'carbine';
-    const initialDrawTime = getEffectiveWeaponStats(
-      WEAPONS['carbine'],
-      this.weaponUpgrades['carbine'],
-    ).drawTime;
-    this.weaponController.setActiveWeapon('carbine', true, initialDrawTime);
+    this.activeWeaponId = chosen;
+    this.activeHotbarKind = 'weapon';
+    const initialDrawTime = this.getActiveStats(chosen).drawTime;
+    this.weaponController.setActiveWeapon(chosen, true, initialDrawTime);
     this.weaponController.applyWeaponUpgrades(this.weaponUpgrades);
+
+    if (isSingleGun) {
+      for (const id of ALL_WEAPON_ORDER) {
+        this.weaponController.applyWeaponAttachments(
+          id,
+          this.war20Attachments[id] ?? getDefaultAttachmentsForWeapon(id),
+        );
+      }
+    } else {
+      for (const id of validLoadout) {
+        this.weaponController.applyWeaponAttachments(
+          id,
+          this.normalAttachments[id] ?? getDefaultAttachmentsForWeapon(id),
+        );
+      }
+    }
     this.fireCooldown = 0;
     this.drawTimer = 0;
     this.isReloading = false;
@@ -3851,14 +4101,19 @@ export class GameEngine {
   }
 
   // =========================================================================
-  // 1v1 ADAPTIVE AI RIVAL DUEL MODE
+  // 1v1 ADAPTIVE AI RIVAL DUEL MODE (5 DIFFICULTIES · FULL PLAYER PARITY)
   // =========================================================================
 
   public startDuel(
     sectorId: SectorId,
-    difficultyId: DifficultyId,
+    duelDifficultyId: DuelDifficultyId,
     rivalId: RivalPersonaId,
     roundsToWin = 4,
+    loadout?: {
+      guns: [WeaponId, WeaponId, WeaponId];
+      hotbarOrder: HotbarSlotItem[];
+      attachments: Partial<Record<WeaponId, EquippedAttachments>>;
+    },
   ): void {
     this.clearCurrentMatch();
 
@@ -3867,8 +4122,15 @@ export class GameEngine {
 
     this.sector = SECTORS[sectorId];
     this.mode = 'duel';
-    this.difficulty = DIFFICULTIES[difficultyId];
+    this.duelDifficulty = DUEL_DIFFICULTIES[duelDifficultyId] ?? DUEL_DIFFICULTIES.veteran;
+    this.difficulty = DIFFICULTIES.veteran;
     this.modifier = ARENA_MODIFIERS.standard;
+    this.war20Attachments = {};
+    if (loadout) {
+      this.normalSelectedGuns = [...loadout.guns];
+      this.hotbarOrder = loadout.hotbarOrder.length === 5 ? [...loadout.hotbarOrder] : [...DEFAULT_HOTBAR_ORDER];
+      this.normalAttachments = { ...loadout.attachments };
+    }
     this.combatTracker.reset();
 
     this.scene.background = new THREE.Color(this.sector.skyColor);
@@ -3901,7 +4163,7 @@ export class GameEngine {
       persona,
       this.collision,
       this.sector.jumpPads,
-      this.difficulty,
+      this.duelDifficulty,
     );
 
     this.score = 0;
@@ -3985,7 +4247,7 @@ export class GameEngine {
     this.waveNumber = this.duelRoundNumber;
     this.sound.playWaveStart(false);
     this.showWaveBanner(
-      `ROUND ${this.duelRoundNumber} · 1V1 DUEL`,
+      `ROUND ${this.duelRoundNumber} · ${this.duelDifficulty.label.toUpperCase()}`,
       `${this.getPlayerCallsign()} vs ${this.rivalDuel.persona.callsign} (First to ${this.duelRoundsToWin})`,
     );
   }
@@ -4008,9 +4270,23 @@ export class GameEngine {
     this.duelPhase = 'round_end';
     this.duelPhaseTimer = 2.2;
 
-    const creditGain = Math.round(110 * this.difficulty.creditMultiplier * (isHeadshot ? 1.25 : 1.0));
-    this.score += Math.round(500 * this.difficulty.scoreMultiplier);
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
+    const creditGain = Math.round(
+      110 * this.duelDifficulty.creditMultiplier * (isHeadshot ? 1.25 : 1.0) * suit.creditBonusMult,
+    );
+    this.score += Math.round(500 * this.duelDifficulty.scoreMultiplier);
     this.awardCredits(creditGain);
+
+    if (suit.killSiphonAmount > 0 && !this.matchEnded) {
+      const shieldNeed = Math.max(0, this.maxShield - this.shield);
+      const shieldGain = Math.min(shieldNeed, suit.killSiphonAmount);
+      this.shield += shieldGain;
+      const remHp = suit.killSiphonAmount - shieldGain;
+      if (remHp > 0 && this.health < this.maxHealth) {
+        this.health = Math.min(this.maxHealth, this.health + remHp);
+      }
+      this.healFlashTimer = 0.2;
+    }
 
     this.killFeed.unshift({
       id: this.nextEventId++,
@@ -4052,8 +4328,34 @@ export class GameEngine {
     }
 
     if (this.duelPhase === 'fighting') {
-      const shot = this.rivalDuel.update(dt, this.elapsedSeconds, this.playerPos, true);
-      if (shot) {
+      const out = this.rivalDuel.update(dt, this.elapsedSeconds, this.playerPos, true);
+      if (out.startedDash) {
+        this.sound.playDash();
+      }
+      if (out.startedSlide) {
+        this.sound.playSlideBoost();
+      }
+      if (out.slideSparkPos) {
+        this.particleSystem.spawnSlideSparks(
+          out.slideSparkPos.x,
+          out.slideSparkPos.y,
+          out.slideSparkPos.z,
+          out.slideDirX,
+          out.slideDirZ,
+        );
+      }
+      if (out.grenade) {
+        this.grenadeSystem.spawnGrenade(
+          out.grenade.kind,
+          out.grenade.origin,
+          out.grenade.direction,
+          out.grenade.carrierVelocity,
+          'rival',
+        );
+        this.sound.playGrenadeThrow();
+      }
+      if (out.shot) {
+        const shot = out.shot;
         const mat = this.getProjMat(shot.colorHex);
         const mesh = new THREE.Mesh(this.projGeo, mat);
         mesh.scale.setScalar(shot.weaponId === 'railgun' ? 1.35 : 0.9);
@@ -4070,7 +4372,10 @@ export class GameEngine {
           sourceZ: this.rivalDuel.position.z,
           colorHex: shot.colorHex,
         });
-        this.sound.playEnemyFire(shot.origin.distanceTo(this.playerPos), shot.weaponId === 'railgun');
+        this.sound.playEnemyFire(
+          shot.origin.distanceTo(this.playerPos),
+          shot.weaponId === 'railgun',
+        );
       }
       return;
     }
@@ -4093,92 +4398,51 @@ export class GameEngine {
   }
 
   // =========================================================================
-  // OPEN-WORLD STORY CAMPAIGN MODE (1200m x 1200m SEAMLESS MAP)
+  // 20V20 COMBINED ARMS WARFARE MODE (ALPINE VALLEY 1000x1000m)
   // =========================================================================
 
-  public startOpenWorld(slot: CampaignSaveSlot, difficultyId: DifficultyId): void {
+  public startWar20(
+    difficultyId: DifficultyId,
+    equippedWeaponId: WeaponId,
+    initialCash = 500,
+    attachmentsMap: Partial<Record<WeaponId, EquippedAttachments>> = {},
+  ): void {
     this.clearCurrentMatch();
 
-    this.camera.far = 1400;
+    this.camera.far = 1350;
     this.camera.updateProjectionMatrix();
 
-    this.mode = 'open_world';
+    this.mode = 'war20';
+    this.sector = WAR20_SECTOR;
     this.difficulty = DIFFICULTIES[difficultyId];
     this.modifier = ARENA_MODIFIERS.standard;
+    this.war20Cash = Math.max(0, initialCash);
+    this.war20RespawnTimer = 0;
+    this.war20ShopOpen = false;
+    this.war20Attachments = { ...attachmentsMap };
+    this.war20SquadOrder = 'advance';
+    this.war20UavRemaining = 0;
+    this.war20AirstrikeCooldown = 0;
+    this.war20AirstrikeVolley = [];
+    this.war20ContractPoolIdx = 0;
+    this.war20Contract = this.createNextWar20Contract();
     this.combatTracker.reset();
 
-    const clonedSlot: CampaignSaveSlot = {
-      ...slot,
-      ownedWeapons: slot.ownedWeapons?.length ? [...slot.ownedWeapons] : ['carbine', 'revolver'],
-      storyFlags: { ...(slot.storyFlags ?? {}) },
-      robbedLocationIds: [...(slot.robbedLocationIds ?? [])],
-      playerPos: { ...slot.playerPos },
-      completedMissionIds: [...slot.completedMissionIds],
-      liberatedRegions: [...slot.liberatedRegions],
-      unlockedFastTravelRegions: [...slot.unlockedFastTravelRegions],
-      collectedIntelIds: [...slot.collectedIntelIds],
-    };
-    this.activeCampaignSlot = clonedSlot;
-
-    this.sector = {
-      id: 'obsidian',
-      name: 'New Veridia City',
-      location: 'Veridia Metropolitan Coast',
-      environmentType: 'outdoor',
-      description: 'Living GTA-style crime city with enterable interiors, shops, traffic, NPCs, and police pursuits.',
-      tacticalSummary: 'Open-world criminal operations & free roam',
-      arenaWidth: 1020,
-      arenaDepth: 1020,
-      skyColor: 0x5c85b8,
-      fogColor: 0x7398c4,
-      fogDensity: 0.0012,
-      ambientSkyColor: 0xe0f2fe,
-      ambientGroundColor: 0x334155,
-      sunColor: 0xfff5e4,
-      sunIntensity: 2.1,
-      sunPosition: { x: 160, y: 240, z: 140 },
-      accentColorHex: '#F59E0B',
-      playerSpawn: { x: clonedSlot.playerPos.x, y: clonedSlot.playerPos.y, z: clonedSlot.playerPos.z },
-      playerYaw: clonedSlot.playerPos.yaw,
-      colliders: OPEN_WORLD_COLLIDERS,
-      ramps: OPEN_WORLD_RAMPS,
-      jumpPads: [],
-      barrels: OPEN_WORLD_BARRELS,
-      pickups: OPEN_WORLD_PICKUPS,
-      enemySpawns: [],
-      accentLights: [],
-      waves: [],
-    };
-
-    this.scene.background = new THREE.Color(0x5c85b8);
-    this.scene.fog = new THREE.FogExp2(0x7398c4, 0.0012);
+    // Crisp Alpine Valley daytime lighting
+    this.war20AmbientLight = new THREE.AmbientLight(0xffffff, 0.56);
+    this.war20HemiLight = new THREE.HemisphereLight(0xcfe8ff, 0x3b4d36, 0.78);
+    this.war20SunLight = new THREE.DirectionalLight(0xfff3db, 1.4);
+    this.war20SunLight.position.set(160, 260, 110);
+    this.scene.add(this.war20AmbientLight, this.war20HemiLight, this.war20SunLight);
+    this.scene.background = new THREE.Color(0x7cb8e8);
+    this.scene.fog = new THREE.FogExp2(0x9bc4e6, 0.0014);
 
     const shadows = !this.isSoftwareGl && this.settings.shadowsEnabled;
-    const owBuilder = new OpenWorldBuilder(this.textures);
-    this.builtOpenWorld = owBuilder.build(shadows, clonedSlot.collectedIntelIds);
+    const warBuilder = new War20Builder(this.textures);
+    this.builtEnv = warBuilder.build(shadows);
+    this.scene.add(this.builtEnv.root);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.4);
-    const sun = new THREE.DirectionalLight(0xfff5e4, 2.05);
-    sun.position.set(160, 240, 140);
-    if (shadows) {
-      sun.castShadow = true;
-      sun.shadow.mapSize.width = 1024;
-      sun.shadow.mapSize.height = 1024;
-      sun.shadow.camera.near = 20;
-      sun.shadow.camera.far = 540;
-      const d = 150;
-      sun.shadow.camera.left = -d;
-      sun.shadow.camera.right = d;
-      sun.shadow.camera.top = d;
-      sun.shadow.camera.bottom = -d;
-    }
-    this.builtOpenWorld.root.add(ambient, hemi, sun);
-
-    this.builtEnv = this.builtOpenWorld;
-    this.scene.add(this.builtOpenWorld.root);
-
-    this.collision = new CollisionSystem(this.sector, getOpenWorldTerrainHeight);
+    this.collision = new CollisionSystem(WAR20_SECTOR, getWar20TerrainHeight);
     this.grenadeSystem.setCollision(this.collision);
     this.enemyManager = new EnemyManager(
       this.scene,
@@ -4187,126 +4451,23 @@ export class GameEngine {
       this.difficulty,
     );
 
-    this.citySim = new CitySimulation(
-      this.builtOpenWorld,
-      this.collision,
-      shadows,
-      {
-        onDialogue: (lines, interrupt) => {
-          this.radioVoice.enqueue(lines, interrupt);
-        },
-        onAmbientChatter: (line) => {
-          if (
-            !this.radioVoice.isSpeaking() &&
-            !this.activeCutscene &&
-            !this.activeChoice &&
-            !this.activeShop &&
-            !this.paused
-          ) {
-            this.radioVoice.enqueue([line], false);
-          }
-        },
-        onPoliceShoot: (origin, target, dmg, isSwat) => {
-          const mat = this.getProjMat(isSwat ? 0x38bdf8 : 0xfbbf24);
-          const mesh = new THREE.Mesh(this.projGeo, mat);
-          mesh.scale.setScalar(isSwat ? 0.95 : 0.72);
-          mesh.position.set(origin.x, origin.y, origin.z);
-          this.scene.add(mesh);
+    this.war20Controller = new War20Controller(this.scene, this.collision, this.difficulty);
+    this.war20Controller.squadOrder = this.war20SquadOrder;
+    this.war20BlueAlive = 20;
+    this.war20RedAlive = 20;
 
-          const dir = new THREE.Vector3(
-            target.x - origin.x,
-            target.y - origin.y,
-            target.z - origin.z,
-          ).normalize();
-          this.enemyProjectiles.push({
-            mesh,
-            position: new THREE.Vector3(origin.x, origin.y, origin.z),
-            velocity: dir.multiplyScalar(isSwat ? 64 : 52),
-            damage: dmg,
-            life: 2.8,
-            sourceX: origin.x,
-            sourceZ: origin.z,
-            colorHex: isSwat ? 0x38bdf8 : 0xfbbf24,
-          });
-          this.sound.playEnemyFire(
-            Math.hypot(origin.x - this.playerPos.x, origin.z - this.playerPos.z),
-            isSwat,
-          );
-        },
-        onPlayerBusted: (fineCash) => {
-          if (this.activeVehicle) this.dismountVehicle();
-          if (this.activeCampaignSlot) {
-            this.activeCampaignSlot.credits = Math.max(0, this.activeCampaignSlot.credits - fineCash);
-          }
-          this.playerPos.set(145, getOpenWorldTerrainHeight(145, 96) + 0.05, 96);
-          this.playerVel.set(0, 0, 0);
-          this.health = this.maxHealth;
-          this.shield = this.maxShield;
-          this.showWaveBanner(`BUSTED BY NVPD · -$${fineCash}`, 'Released outside Eastside Precinct');
-          this.pushStatusNotification('warning', 'Busted by NVPD', `Paid $${fineCash} bail & released on Midtown East.`);
-          this.persistOpenWorldSave();
-        },
-        onWantedChanged: (stars, mode) => {
-          if (stars > 0) {
-            this.pushStatusNotification(
-              'warning',
-              `WANTED LEVEL ${stars}★`,
-              mode === 'arresting'
-                ? 'Officers attempting arrest — run or drive away!'
-                : mode === 'searching'
-                  ? 'Out of sight — evade police until heat cools!'
-                  : 'Lethal force authorized! Break line of sight!',
-              3600,
-              'wanted_lvl',
-              1.2,
-            );
-          } else {
-            this.pushStatusNotification('shield', 'HEAT CLEARED', 'NVPD called off the search.', 3000);
-          }
-        },
-        onDoorSound: (opening) => this.sound.playDoorLatch(opening),
-        onHonkSound: (isBus) => this.sound.playCarHorn(isBus),
-        onSirenBlip: () => this.sound.playPoliceSirenBlip(),
-        onBustTickSound: () => this.sound.playBustAlarm(),
-        onFuelPumpExplode: (pos) => {
-          this.detonateExplosion(pos, 8.5, 220, 0.35, 1.4, 0xf97316, null, true);
-        },
-        onNpcKilled: (npc) => {
-          this.kills++;
-          this.killFeed.unshift({
-            id: this.nextEventId++,
-            killerName: this.getPlayerCallsign(),
-            killerTeam: 'player',
-            victimName: npc.name,
-            victimTeam: 'hostile',
-            weaponId: this.activeWeaponId,
-            weaponName: WEAPONS[this.activeWeaponId].code,
-            sourceKind: 'weapon',
-            enemyName: npc.name,
-            isHeadshot: false,
-            isExplosive: false,
-            isSlidingKill: false,
-            isAirborneKill: false,
-            creditsAwarded: 0,
-            timestamp: performance.now(),
-          });
-          if (this.killFeed.length > 6) this.killFeed.length = 6;
-        },
-      },
-    );
-
-    const snapped = snapPointToOpenWorldGround(
-      { x: clonedSlot.playerPos.x, y: 0, z: clonedSlot.playerPos.z },
-      0.05,
-    );
-    this.playerPos.set(snapped.x, snapped.y, snapped.z);
+    const spawnY = getWar20TerrainHeight(WAR20_BLUE_FOB.x, WAR20_BLUE_FOB.z);
+    this.playerPos.set(WAR20_BLUE_FOB.x, spawnY, WAR20_BLUE_FOB.z);
     this.playerVel.set(0, 0, 0);
-    this.yaw = clonedSlot.playerPos.yaw;
+    this.yaw = 0;
     this.pitch = 0;
     this.currentEyeHeight = STAND_EYE_HEIGHT;
     this.isGrounded = true;
+    this.wasGrounded = true;
+    this.isSliding = false;
+    this.isCrouching = false;
 
-    this.resetPlayerLoadoutAndVitals();
+    this.resetPlayerLoadoutAndVitals(equippedWeaponId);
 
     this.score = 0;
     this.creditsEarned = 0;
@@ -4322,24 +4483,16 @@ export class GameEngine {
     this.bestStreak = 0;
     this.elapsedSeconds = 0;
     this.matchEnded = false;
+
     this.killFeed = [];
     this.statusNotifications = [];
     this.statusCooldowns.clear();
     this.damageIndicators = [];
     this.floatingDamages = [];
     this.pendingSpawns = [];
-    this.campaignAutoSaveTimer = 0;
-    this.lastSavedElapsed = 0;
-
-    const nextStory = CAMPAIGN_MISSIONS.find(
-      (m) =>
-        !clonedSlot.completedMissionIds.includes(m.id) &&
-        isMissionUnlocked(m, clonedSlot.completedMissionIds),
-    );
-    this.trackedMissionId = nextStory?.id ?? null;
-    this.refreshOpenWorldBeacons();
-
-    this.radioVoice.setPlayerCallsign(clonedSlot.callsign || this.getPlayerCallsign());
+    this.totalWaves = 1;
+    this.waveNumber = 1;
+    this.waveTitle = '20v20 · Alpine Valley';
 
     this.sound.init();
     this.sound.startAmbient();
@@ -4347,1367 +4500,841 @@ export class GameEngine {
     this.paused = false;
     this.lastTimeMs = performance.now();
 
-    if (clonedSlot.completedMissionIds.length === 0) {
-      this.radioVoice.enqueue([
-        {
-          id: 'ow_welcome_city',
-          speakerId: 'nadia',
-          text: 'Welcome to New Veridia, {PLAYER}. Step into the golden beacon outside the safehouse for your first score, steal a cab, or explore Midtown’s gun shop and 24/7 petrol station.',
-          durationSec: 6.2,
-        },
-      ]);
-      this.showWaveBanner('NEW VERIDIA CITY · FREE MODE', 'Step into Job 01 Beacon, visit Shops, or press M for City Map');
-    } else if (nextStory) {
-      this.showWaveBanner(
-        'NEW VERIDIA · FREE ROAM',
-        `Next Job Ready: ${nextStory.title} (${OPEN_WORLD_REGIONS[nextStory.regionId].name})`,
-      );
-    } else {
-      this.showWaveBanner('KING OF NEW VERIDIA', 'All Story Jobs Complete — City Free Mode');
-    }
-
+    this.sound.playWaveStart(false);
+    this.showWaveBanner(
+      '20V20 ALPINE VALLEY',
+      `[V] Squad Order · [R] Reload · [${this.settings.keybinds.shop.replace('Key', '')}] Armory & Support`,
+    );
     this.emitHudSnapshot();
     this.startLoop();
   }
 
-  private refreshOpenWorldBeacons(): void {
-    if (!this.builtOpenWorld || !this.activeCampaignSlot) return;
-    const completed = this.activeCampaignSlot.completedMissionIds;
-
-    for (const mb of this.builtOpenWorld.missionBeacons) {
-      const mDef = CAMPAIGN_MISSIONS.find((m) => m.id === mb.missionId);
-      if (!mDef) {
-        mb.group.visible = false;
-        continue;
-      }
-      const unlocked = isMissionUnlocked(mDef, completed);
-      const alreadyDone = completed.includes(mDef.id);
-      mb.group.visible = !this.activeMission && unlocked && !alreadyDone;
-    }
+  private createNextWar20Contract(): War20ContractStatus {
+    const contracts: War20ContractStatus[] = [
+      {
+        id: 'elim_5',
+        title: 'Frontline Elimination',
+        description: 'Eliminate 5 Red soldiers',
+        progress: 0,
+        target: 5,
+        rewardCash: 160,
+      },
+      {
+        id: 'headshot_3',
+        title: 'Marksman Precision',
+        description: 'Score 3 headshots on Red forces',
+        progress: 0,
+        target: 3,
+        rewardCash: 190,
+      },
+      {
+        id: 'sector_cap',
+        title: 'Sector Superiority',
+        description: 'Help capture Sector A, B, or C for Blue',
+        progress: 0,
+        target: 1,
+        rewardCash: 220,
+      },
+      {
+        id: 'elim_8',
+        title: 'Valley Sweeper',
+        description: 'Eliminate 8 Red soldiers',
+        progress: 0,
+        target: 8,
+        rewardCash: 260,
+      },
+    ];
+    const c = contracts[this.war20ContractPoolIdx % contracts.length];
+    this.war20ContractPoolIdx++;
+    return { ...c };
   }
 
-  public launchOpenWorldMission(missionId: string): void {
-    if (this.mode !== 'open_world' || !this.activeCampaignSlot) return;
-    const mission = CAMPAIGN_MISSIONS.find((m) => m.id === missionId);
-    if (!mission) return;
-    if (!isMissionUnlocked(mission, this.activeCampaignSlot.completedMissionIds)) return;
-
-    // Exit vehicle cleanly if driving
-    if (this.activeVehicle) {
-      this.dismountVehicle();
+  private advanceWar20Contract(kind: 'kill' | 'headshot' | 'sector'): void {
+    if (!this.war20Contract) return;
+    let inc = false;
+    if (this.war20Contract.id === 'elim_5' || this.war20Contract.id === 'elim_8') {
+      inc = kind === 'kill';
+    } else if (this.war20Contract.id === 'headshot_3') {
+      inc = kind === 'headshot';
+    } else if (this.war20Contract.id === 'sector_cap') {
+      inc = kind === 'sector';
     }
+    if (!inc) return;
 
-    // Clear ambient patrols so mission fights stay clean
-    this.enemyManager?.clear();
-    for (const ep of this.enemyProjectiles) this.scene.remove(ep.mesh);
-    this.enemyProjectiles = [];
-
-    this.activeMission = mission;
-    this.trackedMissionId = mission.id;
-    this.activeStageIndex = 0;
-    this.stageHoldTimer = 0;
-    this.stageEnemiesSpawned = false;
-    this.activeMissionBossName = null;
-    this.refreshOpenWorldBeacons();
-
-    // Teleport player smoothly near mission perimeter if very far (> 180m) when launched from map
-    const distToStart = Math.hypot(
-      this.playerPos.x - mission.startBeaconPos.x,
-      this.playerPos.z - mission.startBeaconPos.z,
-    );
-    if (distToStart > 160) {
-      const snap = snapPointToOpenWorldGround(
-        { x: mission.startBeaconPos.x, y: 0, z: mission.startBeaconPos.z + 8 },
-        0.05,
+    this.war20Contract.progress++;
+    if (this.war20Contract.progress >= this.war20Contract.target) {
+      const reward = this.war20Contract.rewardCash;
+      this.war20Cash += reward;
+      this.callbacks.onWar20CashChange?.(this.war20Cash);
+      this.sound.playUpgradePurchase();
+      this.triggerCallout(`CONTRACT COMPLETE +$${reward}`);
+      this.pushStatusNotification(
+        'overdrive',
+        `${this.war20Contract.title} Complete`,
+        `Earned +$${reward} War Cash`,
+        3200,
       );
-      this.playerPos.set(snap.x, snap.y, snap.z);
-      this.playerVel.set(0, 0, 0);
+      this.war20Contract = this.createNextWar20Contract();
+    }
+  }
+
+  private updateWar20Mode(dt: number): void {
+    if (!this.war20Controller) return;
+
+    if (this.war20UavRemaining > 0) {
+      this.war20UavRemaining = Math.max(0, this.war20UavRemaining - dt);
+    }
+    if (this.war20AirstrikeCooldown > 0) {
+      this.war20AirstrikeCooldown = Math.max(0, this.war20AirstrikeCooldown - dt);
     }
 
-    this.startCutscene(mission.introCutscene, () => {
-      this.beginCurrentMissionStage();
-    });
-  }
-
-  public openWorldFastTravel(regionId: OpenWorldRegionId): void {
-    if (this.mode !== 'open_world' || !this.activeCampaignSlot) return;
-    if (!this.activeCampaignSlot.unlockedFastTravelRegions.includes(regionId)) return;
-
-    if (this.activeVehicle) {
-      this.dismountVehicle();
-    }
-    const reg = OPEN_WORLD_REGIONS[regionId];
-    const snap = snapPointToOpenWorldGround(reg.fastTravelPos, 0.05);
-    this.playerPos.set(snap.x, snap.y, snap.z);
-    this.playerVel.set(0, 0, 0);
-    this.showWaveBanner(`FAST TRAVEL · ${reg.name.toUpperCase()}`, reg.subtitle);
-    this.sound.playMissionChime(false);
-    this.persistOpenWorldSave();
-    this.emitHudSnapshot();
-  }
-
-  public setOpenWorldWaypoint(x: number, z: number, label: string): void {
-    if (this.mode !== 'open_world') return;
-    const y = getOpenWorldTerrainHeight(x, z);
-    this.customWaypoint = { x, y, z, label };
-    this.sound.playUiClick();
-    this.emitHudSnapshot();
-  }
-
-  public trackOpenWorldMission(missionId: string): void {
-    if (this.mode !== 'open_world') return;
-    const mission = CAMPAIGN_MISSIONS.find((m) => m.id === missionId);
-    if (!mission) return;
-    this.trackedMissionId = mission.id;
-    this.setOpenWorldWaypoint(
-      mission.startBeaconPos.x,
-      mission.startBeaconPos.z,
-      mission.title,
-    );
-  }
-
-  public skipCutscene(): void {
-    if (!this.activeCutscene) return;
-    const onDone = this.activeCutscene.onComplete;
-    this.activeCutscene = null;
-    this.radioVoice.stopAll();
-    this.weaponController.container.visible = !this.activeVehicle;
-    this.camera.fov = this.settings.fov;
-    this.camera.updateProjectionMatrix();
-    onDone();
-    this.emitHudSnapshot();
-  }
-
-  private startCutscene(script: CutsceneScript, onComplete: () => void): void {
-    const totalDuration = Math.max(
-      2.5,
-      script.keyframes.reduce((acc, k) => acc + k.duration, 0),
-    );
-    this.activeCutscene = {
-      script,
-      elapsed: 0,
-      totalDuration,
-      onComplete,
-    };
-    this.fireHeld = false;
-    this.adsHeld = false;
-    this.isAds = false;
-    this.isAimingGrenade = false;
-    this.weaponController.container.visible = false;
-    this.radioVoice.enqueue(script.dialogue, true);
-    this.emitHudSnapshot();
-  }
-
-  private updateCutscene(dt: number): void {
-    const cs = this.activeCutscene;
-    if (!cs) return;
-    cs.elapsed += dt;
-
-    const kfs = cs.script.keyframes;
-    if (kfs.length > 0) {
-      let acc = 0;
-      let chosen = kfs[kfs.length - 1];
-      let nextKf = chosen;
-      let localT = 1;
-
-      for (let i = 0; i < kfs.length; i++) {
-        const kf = kfs[i];
-        if (cs.elapsed <= acc + kf.duration || i === kfs.length - 1) {
-          chosen = kf;
-          nextKf = kfs[Math.min(i + 1, kfs.length - 1)];
-          localT = Math.min(1, Math.max(0, (cs.elapsed - acc) / Math.max(0.2, kf.duration)));
-          break;
-        }
-        acc += kf.duration;
-      }
-
-      const smooth = localT * localT * (3 - 2 * localT);
-      const px = THREE.MathUtils.lerp(chosen.pos.x, nextKf.pos.x, smooth);
-      const py = THREE.MathUtils.lerp(chosen.pos.y, nextKf.pos.y, smooth);
-      const pz = THREE.MathUtils.lerp(chosen.pos.z, nextKf.pos.z, smooth);
-      const lx = THREE.MathUtils.lerp(chosen.lookAt.x, nextKf.lookAt.x, smooth);
-      const ly = THREE.MathUtils.lerp(chosen.lookAt.y, nextKf.lookAt.y, smooth);
-      const lz = THREE.MathUtils.lerp(chosen.lookAt.z, nextKf.lookAt.z, smooth);
-      const fov = THREE.MathUtils.lerp(
-        chosen.fov ?? 62,
-        nextKf.fov ?? chosen.fov ?? 62,
-        smooth,
-      );
-
-      this.camera.position.set(px, py, pz);
-      this.camera.lookAt(lx, ly, lz);
-      if (Math.abs(this.camera.fov - fov) > 0.1) {
-        this.camera.fov = fov;
-        this.camera.updateProjectionMatrix();
+    for (let i = this.war20AirstrikeVolley.length - 1; i >= 0; i--) {
+      const shell = this.war20AirstrikeVolley[i];
+      shell.delay -= dt;
+      if (shell.delay <= 0) {
+        const y = getWar20TerrainHeight(shell.x, shell.z);
+        this.detonateExplosion(
+          new THREE.Vector3(shell.x, y + 0.4, shell.z),
+          14.5,
+          240,
+          0.3,
+          1.4,
+          0xf97316,
+          null,
+          false,
+        );
+        this.war20AirstrikeVolley.splice(i, 1);
       }
     }
 
-    if (cs.elapsed >= cs.totalDuration) {
-      this.skipCutscene();
-    }
-  }
-
-  private beginCurrentMissionStage(): void {
-    if (!this.activeMission || !this.enemyManager) return;
-    const stage: MissionStageDef | undefined = this.activeMission.stages[this.activeStageIndex];
-    if (!stage) {
-      this.completeActiveMission();
+    const over = this.war20Controller.isMatchOver();
+    if (over.over) {
+      this.finishMatch(over.winner === 'blue');
       return;
     }
 
-    this.stageHoldTimer = 0;
-    this.stageEnemiesSpawned = false;
-    this.stageChoiceOpened = false;
-    this.pendingChoiceCombatResolve = false;
-    this.activeMissionBossName = null;
+    const eff = this.getActiveStats(this.activeWeaponId);
+    this.war20Controller.squadOrder = this.war20SquadOrder;
 
-    if (this.builtOpenWorld) {
-      const ty = Math.max(
-        getOpenWorldTerrainHeight(stage.targetPos.x, stage.targetPos.z),
-        stage.targetPos.y,
-      );
-      this.builtOpenWorld.objectiveMarkerGroup.position.set(stage.targetPos.x, ty, stage.targetPos.z);
-      this.builtOpenWorld.objectiveMarkerGroup.visible = true;
-    }
-
-    if (stage.commsOnStart && stage.commsOnStart.length > 0) {
-      this.radioVoice.enqueue(stage.commsOnStart);
-    }
-
-    this.sound.playMissionChime(false);
-    this.showWaveBanner(
-      `${this.activeMission.codename} · STAGE ${this.activeStageIndex + 1}/${this.activeMission.stages.length}`,
-      stage.title,
+    const res = this.war20Controller.update(
+      dt,
+      this.playerPos,
+      this.war20RespawnTimer <= 0 && !this.war20ShopOpen,
+      this.getPlayerCallsign(),
+      eff.isSuppressed,
     );
 
-    if (stage.type !== 'travel_to' && stage.type !== 'extract' && stage.type !== 'choice_encounter') {
-      this.spawnStageEnemies(stage);
-    }
-  }
+    this.war20BlueAlive = res.blueAliveCount;
+    this.war20RedAlive = res.redAliveCount;
 
-  private spawnStageEnemies(stage: MissionStageDef): void {
-    if (!this.enemyManager || this.stageEnemiesSpawned || !stage.enemies) return;
-    this.stageEnemiesSpawned = true;
-
-    for (const group of stage.enemies) {
-      const spread = group.spread ?? 16;
-      const count = Math.max(1, Math.round(group.count * (group.type === 'warden' ? 1 : this.difficulty.spawnCountMultiplier)));
-      for (let i = 0; i < count; i++) {
-        const angle = (i / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.6;
-        const dist = 4 + Math.random() * spread;
-        let ex = stage.targetPos.x + Math.cos(angle) * dist;
-        let ez = stage.targetPos.z + Math.sin(angle) * dist;
-        // Keep mission spawns from materializing directly in the player's face
-        const pdx = ex - this.playerPos.x;
-        const pdz = ez - this.playerPos.z;
-        const pDist = Math.hypot(pdx, pdz);
-        if (pDist < 26) {
-          const pushAng = pDist > 0.5 ? Math.atan2(pdz, pdx) : angle;
-          ex = THREE.MathUtils.clamp(this.playerPos.x + Math.cos(pushAng) * 30, -280, 280);
-          ez = THREE.MathUtils.clamp(this.playerPos.z + Math.sin(pushAng) * 30, -280, 280);
-        }
-        const ey = getOpenWorldTerrainHeight(ex, ez);
-        const ent = this.enemyManager.spawnEnemy(group.type, ex, ey, ez);
-        if (group.hvtName && group.type === 'warden') {
-          this.activeMissionBossName = group.hvtName;
-          ent.archetype = { ...ent.archetype, name: group.hvtName };
-        }
+    // Sync sector beacon colors with live control state
+    if (this.builtEnv?.sectorBeacons) {
+      for (const beacon of this.builtEnv.sectorBeacons) {
+        const st = this.war20Controller.sectors.find((s) => s.id === beacon.id);
+        if (!st) continue;
+        const hex =
+          st.owner === 'blue' ? 0x38bdf8 : st.owner === 'red' ? 0xef4444 : 0xfacc15;
+        beacon.ringMat.color.setHex(hex);
+        beacon.beamMat.color.setHex(hex);
+        beacon.orbMat.color.setHex(hex);
+        beacon.orbMat.emissive.setHex(hex);
+        beacon.orbMesh.rotation.y += dt * 1.4;
       }
     }
+
+    for (const cap of res.sectorCaptures) {
+      if (cap.newOwner === 'blue') {
+        if (cap.playerContributed) {
+          this.war20Cash += 120;
+          this.callbacks.onWar20CashChange?.(this.war20Cash);
+          this.advanceWar20Contract('sector');
+          this.triggerCallout(`${cap.sectorName} CAPTURED +$120`);
+        } else {
+          this.triggerCallout(`BLUE CAPTURED ${cap.sectorName}`);
+        }
+        this.sound.playSupportCallIn('uav');
+      } else {
+        this.triggerCallout(`RED SEIZED ${cap.sectorName}`);
+      }
+    }
+
+    let tracerBudget = 14;
+    for (let i = 0; i < res.shots.length && tracerBudget > 0; i++) {
+      const s = res.shots[i];
+      const dist = s.origin.distanceTo(this.playerPos);
+      if (dist < 220) {
+        tracerBudget--;
+        const shotArch = getWeaponArchetype(s.weaponId);
+        const isSniperShot = shotArch === 'sniper' || shotArch === 'railgun';
+        this.particleSystem.spawnTracerBeam(
+          s.origin,
+          s.targetPoint,
+          s.team === 'blue' ? 0x38bdf8 : 0xff3b5c,
+          isSniperShot ? 0.036 : 0.016,
+          isSniperShot ? 0.14 : 0.075,
+        );
+      }
+    }
+
+    for (const k of res.kills) {
+      const wDef = WEAPONS[k.weaponId] ?? WEAPONS.carbine;
+      this.killFeed.unshift({
+        id: this.nextEventId++,
+        killerName: k.killerName,
+        killerTeam: k.killerTeam === 'blue' ? 'ally' : 'hostile',
+        victimName: k.victimName,
+        victimTeam: k.victimTeam === 'blue' ? 'ally' : 'hostile',
+        weaponId: k.weaponId,
+        weaponName: wDef.code,
+        sourceKind: 'weapon',
+        enemyName: k.victimName,
+        isHeadshot: k.isHeadshot,
+        isExplosive: false,
+        isSlidingKill: false,
+        isAirborneKill: false,
+        creditsAwarded: 0,
+        timestamp: performance.now(),
+      });
+      if (this.killFeed.length > 6) this.killFeed.length = 6;
+    }
+
+    if (res.playerDamage > 0 && this.war20RespawnTimer <= 0 && !this.war20ShopOpen) {
+      const fx = res.playerDamageFromPos?.x ?? this.playerPos.x;
+      const fz = res.playerDamageFromPos?.z ?? this.playerPos.z;
+      this.damagePlayer(res.playerDamage, fx, fz);
+    }
   }
 
-  private completeActiveMission(): void {
-    if (!this.activeMission || !this.activeCampaignSlot) return;
-    const finished = this.activeMission;
-    this.activeMission = null;
-    this.activeMissionBossName = null;
-    if (this.builtOpenWorld) {
-      this.builtOpenWorld.objectiveMarkerGroup.visible = false;
-    }
+  private handleWar20PlayerKill(
+    bot: War20Bot | null,
+    weaponLabel: string,
+    weaponId: WeaponId,
+    isHeadshot: boolean,
+    isExplosive: boolean,
+    grenadeKind: GrenadeId | null,
+    fallbackVictimName = 'Red Soldier',
+    sourceKindOverride?: KillFeedItem['sourceKind'],
+  ): void {
+    this.kills++;
+    if (isHeadshot) this.headshots++;
+    this.currentStreak++;
+    if (this.currentStreak > this.bestStreak) this.bestStreak = this.currentStreak;
+    this.combo = Math.min(8, this.combo + 1);
+    this.comboTimer = 5.5;
 
-    if (!this.activeCampaignSlot.completedMissionIds.includes(finished.id)) {
-      this.activeCampaignSlot.completedMissionIds.push(finished.id);
-    }
-    if (
-      finished.liberatesRegion &&
-      !this.activeCampaignSlot.liberatedRegions.includes(finished.regionId)
-    ) {
-      this.activeCampaignSlot.liberatedRegions.push(finished.regionId);
-    }
-    if (!this.activeCampaignSlot.unlockedFastTravelRegions.includes(finished.regionId)) {
-      this.activeCampaignSlot.unlockedFastTravelRegions.push(finished.regionId);
-    }
-
-    const reward = Math.round(finished.rewardCredits * this.difficulty.creditMultiplier);
-    this.activeCampaignSlot.credits += reward;
-    this.awardCredits(reward);
-
-    const nextStory = CAMPAIGN_MISSIONS.find(
-      (m) =>
-        !this.activeCampaignSlot!.completedMissionIds.includes(m.id) &&
-        isMissionUnlocked(m, this.activeCampaignSlot!.completedMissionIds),
+    const creditGain = Math.round(
+      (isHeadshot ? 45 : 35) * this.difficulty.creditMultiplier,
     );
-    this.trackedMissionId = nextStory?.id ?? null;
-    this.refreshOpenWorldBeacons();
-    this.persistOpenWorldSave();
+    const scoreGain = Math.round(
+      (isHeadshot ? 200 : 140) * this.difficulty.scoreMultiplier,
+    );
+    this.score += scoreGain;
+    this.awardCredits(creditGain);
 
-    this.sound.playMissionChime(true);
-    this.startCutscene(finished.outroCutscene, () => {
-      this.showWaveBanner(
-        `OPERATION COMPLETE · +${reward} CR`,
-        finished.liberatesRegion
-          ? `${OPEN_WORLD_REGIONS[finished.regionId].name} Liberated & Fast-Travel Unlocked`
-          : finished.title,
-      );
-      this.refreshOpenWorldBeacons();
+    const cashGain = isHeadshot ? 100 : sourceKindOverride === 'knife' ? 115 : 75;
+    this.war20Cash += cashGain;
+    this.callbacks.onWar20CashChange?.(this.war20Cash);
+
+    this.advanceWar20Contract('kill');
+    if (isHeadshot) this.advanceWar20Contract('headshot');
+
+    const victimCallsign = bot?.callsign ?? fallbackVictimName;
+
+    this.killFeed.unshift({
+      id: this.nextEventId++,
+      killerName: this.getPlayerCallsign(),
+      killerTeam: 'player',
+      victimName: victimCallsign,
+      victimTeam: 'hostile',
+      weaponId,
+      weaponName: weaponLabel,
+      sourceKind:
+        sourceKindOverride ??
+        (grenadeKind ? 'grenade' : isExplosive ? 'barrel' : 'weapon'),
+      grenadeId: grenadeKind ?? undefined,
+      enemyName: victimCallsign,
+      isHeadshot,
+      isExplosive,
+      isSlidingKill: this.isSliding,
+      isAirborneKill: !this.isGrounded,
+      creditsAwarded: creditGain,
+      timestamp: performance.now(),
     });
+    if (this.killFeed.length > 6) this.killFeed.length = 6;
+
+    this.killMarkerTimer = 0.25;
+    this.sound.playHitMarker(isHeadshot, true);
   }
 
-  private respawnPlayerAtCampaignCheckpoint(): void {
-    if (this.activeVehicle) {
-      this.dismountVehicle();
-    }
+  private respawnPlayerAtWar20Fob(): void {
+    this.war20RespawnTimer = 0;
+    const rx = WAR20_BLUE_FOB.x + (Math.random() - 0.5) * 14;
+    const rz = WAR20_BLUE_FOB.z + (Math.random() - 0.5) * 8;
+    const ry = getWar20TerrainHeight(rx, rz);
+    this.playerPos.set(rx, ry, rz);
+    this.playerVel.set(0, 0, 0);
+    this.yaw = 0;
+    this.pitch = 0;
+    this.isGrounded = true;
+    this.isSliding = false;
+    this.isCrouching = false;
+
     this.health = this.maxHealth;
     this.shield = this.maxShield;
     this.wasShieldDepleted = false;
     this.wasLowHealthNotified = false;
-    this.playerVel.set(0, 0, 0);
 
-    for (const ep of this.enemyProjectiles) this.scene.remove(ep.mesh);
-    this.enemyProjectiles = [];
-
-    if (this.activeMission) {
-      const stage = this.activeMission.stages[this.activeStageIndex];
-      const basePos = stage ? this.activeMission.startBeaconPos : OPEN_WORLD_REGIONS.harbor_docks.fastTravelPos;
-      const snap = snapPointToOpenWorldGround(
-        { x: basePos.x, y: 0, z: basePos.z + 10 },
-        0.05,
-      );
-      this.playerPos.set(snap.x, snap.y, snap.z);
-      this.stageHoldTimer = 0;
-    } else {
-      const harbor = OPEN_WORLD_REGIONS.harbor_docks.fastTravelPos;
-      const snap = snapPointToOpenWorldGround(harbor, 0.05);
-      this.playerPos.set(snap.x, snap.y, snap.z);
+    const st = this.weaponStates.get(this.activeWeaponId);
+    if (st) {
+      const eff = this.getActiveStats(this.activeWeaponId);
+      st.magAmmo = eff.magazineSize;
+      st.reserveAmmo = eff.startingReserve;
     }
+    this.grenadeCount = Math.max(this.grenadeCount, 1);
 
-    this.citySim?.clearWanted();
-    this.resetPlayerLoadoutAndVitals();
-    this.showWaveBanner('PATCHED UP AT HARBOR SAFEHOUSE', 'Back on the street — keep moving');
-    this.sound.playMissionChime(false);
-  }
-
-  private updateVehicleDriving(dt: number): void {
-    if (!this.activeVehicle || !this.collision) return;
-    const kb = this.settings.keybinds;
-    const throttle =
-      (this.isActionHeld(kb.moveForward) ? 1 : 0) -
-      (this.isActionHeld(kb.moveBackward) ? 1 : 0);
-    const steer =
-      (this.isActionHeld(kb.moveLeft) ? 1 : 0) -
-      (this.isActionHeld(kb.moveRight) ? 1 : 0);
-    const boosting = this.isActionHeld(kb.sprint);
-
-    const boosted = updateVehiclePhysics(
-      this.activeVehicle,
-      dt,
-      throttle,
-      steer,
-      boosting,
-      this.collision,
-    );
-    if (boosted) {
-      this.sound.playVehicleBoost();
-    }
-
-    this.playerPos.copy(this.activeVehicle.position);
-    this.yaw = this.activeVehicle.yaw;
-
-    // Kinetic Vehicle Ramming against enemies
-    if (this.enemyManager && Math.abs(this.activeVehicle.speed) > 9.5) {
-      for (const e of this.enemyManager.enemies) {
-        if (e.state === 'dead') continue;
-        const d = Math.hypot(
-          e.position.x - this.activeVehicle.position.x,
-          e.position.z - this.activeVehicle.position.z,
-        );
-        if (d < 2.65) {
-          const ramDmg = Math.round(Math.abs(this.activeVehicle.speed) * 4.8);
-          this._tmpPushDir
-            .set(
-              e.position.x - this.activeVehicle.position.x,
-              0.4,
-              e.position.z - this.activeVehicle.position.z,
-            )
-            .normalize();
-          const res = this.enemyManager.applyDamage(e, ramDmg, this._tmpPushDir, true, 1.5);
-          this.damageDealt += res.appliedDamage;
-          this.pushFloatingDamage(e.position.clone().setY(e.position.y + 1.5), res.appliedDamage, false, res.hitShield);
-          this.sound.playHitMarker(false, res.killed);
-          if (res.killed) {
-            this.kills++;
-            const creditGain = Math.round(e.archetype.creditReward * this.difficulty.creditMultiplier);
-            this.awardCredits(creditGain);
-            this.killFeed.unshift({
-              id: this.nextEventId++,
-              killerName: this.getPlayerCallsign(),
-              killerTeam: 'player',
-              victimName: e.archetype.name,
-              victimTeam: 'hostile',
-              weaponId: 'carbine',
-              weaponName: 'Recon Buggy',
-              sourceKind: 'vehicle',
-              enemyName: e.archetype.name,
-              isHeadshot: false,
-              isExplosive: false,
-              isSlidingKill: false,
-              isAirborneKill: false,
-              creditsAwarded: creditGain,
-              timestamp: performance.now(),
-            });
-            if (this.killFeed.length > 6) this.killFeed.length = 6;
-          }
-        }
-      }
-    }
-  }
-
-  private dismountVehicle(): void {
-    if (!this.activeVehicle) return;
-    const veh = this.activeVehicle;
-    veh.occupied = false;
-    veh.speed = 0;
-    this.activeVehicle = null;
-    this.weaponController.container.visible = true;
-
-    const exitX = veh.position.x - Math.cos(veh.yaw) * 2.6;
-    const exitZ = veh.position.z + Math.sin(veh.yaw) * 2.6;
-    const snap = snapPointToOpenWorldGround({ x: exitX, y: 0, z: exitZ }, 0.05);
-    this.playerPos.set(snap.x, snap.y, snap.z);
-    this.playerVel.set(0, 0, 0);
-    this.isGrounded = true;
-    this.sound.playUiClick();
-  }
-
-  private getShopItemsForKind(kind: ActiveShopState['kind']): ShopItemDef[] {
-    if (kind === 'gun_shop') {
-      return [
-        { id: 'buy_sg', name: 'SG-12 Breacher Shotgun', category: 'weapon', weaponId: 'shotgun', description: 'Heavy pump shotgun for close-quarters street fights.', price: 450 },
-        { id: 'buy_smg', name: 'SM-95 Viper Submachine', category: 'weapon', weaponId: 'smg', description: 'Rapid-fire compact SMG ideal for drive-by & alley sweeps.', price: 550 },
-        { id: 'buy_rail', name: 'RG-09 Helix Railgun', category: 'weapon', weaponId: 'railgun', description: 'High-penetration heavy rifle for Syndicate armor & SWAT.', price: 950 },
-        { id: 'buy_ammo_gun', name: 'Full Magazine Crate', category: 'ammo', description: 'Refills ammo reserves on every firearm you own.', price: 90 },
-        { id: 'buy_armor_gun', name: 'Tactical Kevlar Vest', category: 'armor', amount: 100, description: 'Restores shield armor plating to 100%.', price: 140 },
-        { id: 'buy_frag_gun', name: '2x Fragmentation Grenades', category: 'grenade', amount: 2, description: 'Adds 2 grenades to your belt.', price: 120 },
-      ];
-    }
-    if (kind === 'chop_shop') {
-      return [
-        { id: 'buy_smg_chop', name: 'SM-95 Viper Submachine', category: 'weapon', weaponId: 'smg', description: 'Serial-scrubbed SMG straight out of Tariq’s tool chest.', price: 520 },
-        { id: 'buy_armor_chop', name: 'Heavy Garage Armor Vest', category: 'armor', amount: 100, description: 'Full 100% Kevlar Shield plating.', price: 125 },
-        { id: 'buy_ammo_chop', name: 'Crate of Hot Ammo', category: 'ammo', description: 'Restocks every firearm in your bag.', price: 85 },
-        { id: 'buy_frag_chop', name: '2x Frag Grenades', category: 'grenade', amount: 2, description: 'Adds 2 fragmentation grenades.', price: 110 },
-      ];
-    }
-    if (kind === 'pawn_shop') {
-      return [
-        { id: 'buy_sg_pawn', name: 'Pawned SG-12 Shotgun', category: 'weapon', weaponId: 'shotgun', description: 'Discount street sweeper with fresh shells.', price: 420 },
-        { id: 'buy_armor_pawn', name: 'Second-Hand Vest', category: 'armor', amount: 85, description: 'Restores +85 Armor Shield.', price: 105 },
-        { id: 'buy_ammo_pawn', name: 'Loose Box of Shells & Mags', category: 'ammo', description: 'Tops off ammo reserves.', price: 80 },
-      ];
-    }
-    if (kind === 'petrol_mart') {
-      return [
-        { id: 'buy_snack', name: 'Energy Bar & Soda', category: 'health', amount: 45, description: 'Quick street snack restoring +45 HP.', price: 45 },
-        { id: 'buy_medkit', name: 'Trauma First-Aid Kit', category: 'health', amount: 100, description: 'Restores health to 100%.', price: 110 },
-        { id: 'buy_vest_mart', name: 'Light Street Vest', category: 'armor', amount: 75, description: 'Restores +75 Armor Shield.', price: 115 },
-      ];
-    }
-    if (kind === 'cafe' || kind === 'club') {
-      return [
-        {
-          id: 'buy_espresso',
-          name: kind === 'club' ? 'Pulse Neon Tonic' : 'Double Veridia Espresso',
-          category: 'health',
-          amount: 55,
-          description: 'Restores +55 Health & steadies nerves.',
-          price: 40,
-        },
-        {
-          id: 'buy_pastry',
-          name: kind === 'club' ? 'VIP Lounge Recovery Pack' : 'Gourmet Deli Platter',
-          category: 'health',
-          amount: 100,
-          description: 'Restores full 100% Health.',
-          price: 95,
-        },
-        {
-          id: 'buy_armor_club',
-          name: 'Bouncer Under-Shirt Vest',
-          category: 'armor',
-          amount: 70,
-          description: 'Restores +70 Armor Shield.',
-          price: 110,
-        },
-      ];
-    }
-    if (kind === 'precinct') {
-      return [
-        {
-          id: 'buy_bail_clear',
-          name: 'Bribe Desk Sgt. / Wipe Warrant',
-          category: 'armor',
-          amount: 0,
-          description: 'Slips cash across the front desk to erase all active NVPD Wanted Stars.',
-          price: 180,
-        },
-        {
-          id: 'buy_precinct_vest',
-          name: 'Surplus NVPD Patrol Vest',
-          category: 'armor',
-          amount: 100,
-          description: 'Quietly picks up a full 100% Kevlar Shield.',
-          price: 150,
-        },
-      ];
-    }
-    if (kind === 'diner_fence') {
-      return [
-        { id: 'buy_coffee', name: 'Sal’s Diner Special', category: 'health', amount: 65, description: 'Hot meal & espresso restoring +65 HP.', price: 55 },
-        { id: 'buy_ammo_diner', name: 'Under-the-Table Ammo', category: 'ammo', description: 'Full ammo reload for all owned weapons.', price: 100 },
-        { id: 'buy_armor_diner', name: 'Stolen Security Vest', category: 'armor', amount: 100, description: 'Full 100% Kevlar Shield.', price: 130 },
-      ];
-    }
-    return [
-      { id: 'safe_ammo', name: 'Safehouse Spare Ammo', category: 'ammo', description: 'Grab spare mags from Nadia’s crate.', price: 0 },
-      { id: 'safe_grenade', name: 'Safehouse Frag Pack', category: 'grenade', amount: 1, description: 'Grab a spare grenade.', price: 0 },
-    ];
-  }
-
-  private openCityShop(interiorId: string): void {
-    if (!this.activeCampaignSlot) return;
-    const inter = CITY_INTERIORS.find((i) => i.id === interiorId);
-    if (
-      !inter ||
-      inter.kind === 'suburban_house' ||
-      inter.kind === 'bank' ||
-      inter.kind === 'warehouse' ||
-      inter.kind === 'tower_lobby'
-    ) {
-      return;
-    }
-
-    this.fireHeld = false;
-    this.adsHeld = false;
-    this.isAds = false;
-    this.keys = {};
-    if (document.pointerLockElement === this.renderer.domElement) {
-      document.exitPointerLock();
-    }
-
-    const robbed = this.activeCampaignSlot.robbedLocationIds.includes(inter.id);
-    this.activeShop = {
-      interiorId: inter.id,
-      shopName: inter.name,
-      keeperName: inter.keeperName ?? 'Clerk',
-      kind: inter.kind,
-      canRob: inter.kind !== 'safehouse' && inter.kind !== 'precinct',
-      alreadyRobbed: robbed,
-      items: this.getShopItemsForKind(inter.kind),
-    };
-    this.sound.playUiClick();
+    this.sound.playWaveStart(false);
+    this.showWaveBanner('REDEPLOYED AT BLUE FOB', 'Push north to support the 20v20 frontline');
     this.emitHudSnapshot();
   }
 
-  public buyShopItem(itemId: string): void {
-    if (!this.activeShop || !this.activeCampaignSlot) return;
-    const item = this.activeShop.items.find((i) => i.id === itemId);
-    if (!item) return;
-
-    if (item.category === 'weapon' && item.weaponId && this.activeCampaignSlot.ownedWeapons.includes(item.weaponId)) {
-      this.pushStatusNotification('ammo', 'Already Owned', `${item.name} is already in your loadout.`);
-      return;
-    }
-
-    if (this.activeCampaignSlot.credits < item.price) {
-      this.sound.playDryFire();
-      this.pushStatusNotification('warning', 'Insufficient Cash', `Need $${item.price} to buy ${item.name}.`);
-      return;
-    }
-
-    this.activeCampaignSlot.credits -= item.price;
-    this.sound.playCashRegister();
-
-    if (item.id === 'buy_bail_clear') {
-      this.citySim?.clearWanted();
-      this.pushStatusNotification('shield', 'Record Scrubbed', 'Desk Sgt. Miller cleared your NVPD warrants.');
-    } else if (item.category === 'weapon' && item.weaponId) {
-      if (!this.activeCampaignSlot.ownedWeapons.includes(item.weaponId)) {
-        this.activeCampaignSlot.ownedWeapons.push(item.weaponId);
+  public setWar20ShopOpen(open: boolean): void {
+    this.war20ShopOpen = open;
+    if (open) {
+      this.keys = {};
+      this.fireHeld = false;
+      this.adsHeld = false;
+      this.isAds = false;
+      this.isAimingGrenade = false;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
       }
-      const st = this.weaponStates.get(item.weaponId);
-      const eff = getEffectiveWeaponStats(WEAPONS[item.weaponId], this.weaponUpgrades[item.weaponId]);
-      if (st) {
-        st.unlocked = true;
-        st.magAmmo = eff.magazineSize;
-        st.reserveAmmo = eff.startingReserve;
-      }
-      this.switchWeapon(item.weaponId);
-      this.pushStatusNotification('combat', 'Weapon Purchased', `${item.name} equipped!`);
-    } else if (item.category === 'ammo') {
-      for (const wId of WEAPON_ORDER) {
-        const st = this.weaponStates.get(wId);
-        if (st && st.unlocked) {
-          const eff = getEffectiveWeaponStats(WEAPONS[wId], this.weaponUpgrades[wId]);
-          st.magAmmo = eff.magazineSize;
-          st.reserveAmmo = eff.startingReserve;
-        }
-      }
-      this.pushStatusNotification('ammo', 'Ammo Restocked', 'All firearms topped off.');
-    } else if (item.category === 'health') {
-      this.health = Math.min(this.maxHealth, this.health + (item.amount ?? 50));
-      this.healFlashTimer = 0.35;
-      this.pushStatusNotification('shield', 'Healed', `Health restored to ${Math.round(this.health)}.`);
-    } else if (item.category === 'armor') {
-      this.shield = Math.min(this.maxShield, this.shield + (item.amount ?? 100));
-      this.pushStatusNotification('shield', 'Armor Equipped', `Shield at ${Math.round(this.shield)}.`);
-    } else if (item.category === 'grenade') {
-      this.grenadeCount = Math.min(this.maxGrenades, this.grenadeCount + (item.amount ?? 1));
-      this.pushStatusNotification('ordnance', 'Ordnance Added', `Grenades: ${this.grenadeCount}/${this.maxGrenades}.`);
     }
-
-    this.persistOpenWorldSave();
     this.emitHudSnapshot();
   }
 
-  public robActiveShop(): void {
-    if (!this.activeShop || !this.activeCampaignSlot || !this.citySim) return;
-    if (!this.activeShop.canRob || this.activeShop.alreadyRobbed) return;
-
-    const shopId = this.activeShop.interiorId;
-    const loot =
-      shopId === 'int_gun_shop'
-        ? 550
-        : shopId === 'int_industrial_garage'
-          ? 520
-          : shopId === 'int_pawn_shop' || shopId === 'int_club'
-            ? 480
-            : shopId === 'int_diner_fence'
-              ? 420
-              : 380;
-    this.activeCampaignSlot.robbedLocationIds.push(shopId);
-    this.activeCampaignSlot.credits += loot;
-    this.activeCampaignSlot.streetRep += 20;
-    this.sound.playCashRegister();
-
-    const keeper = this.citySim.npcs.find((n) => n.interiorId === shopId);
-    if (keeper) {
-      keeper.state = 'hands_up';
-      keeper.waitTimer = 15;
-    }
-
-    this.citySim.reportCrime('robbery', this.playerPos);
-    this.pushStatusNotification('warning', `STORE ROBBED · +$${loot}`, 'NVPD dispatched from Eastside Precinct! Get out!');
-    this.closeCityModal();
-    this.persistOpenWorldSave();
-  }
-
-  public safehouseRest(): void {
-    if (!this.activeCampaignSlot) return;
-    this.health = this.maxHealth;
-    this.shield = this.maxShield;
-    this.healFlashTimer = 0.4;
-    for (const wId of WEAPON_ORDER) {
-      const st = this.weaponStates.get(wId);
-      if (st && st.unlocked) {
-        const eff = getEffectiveWeaponStats(WEAPONS[wId], this.weaponUpgrades[wId]);
-        st.magAmmo = eff.magazineSize;
-        st.reserveAmmo = eff.startingReserve;
-      }
-    }
-    this.citySim?.clearWanted();
-    this.sound.playMissionChime(false);
-    this.showWaveBanner('SAFEHOUSE RESTED', 'Full Health, Armor & Wanted Level Scrubbed');
-    this.closeCityModal();
-    this.persistOpenWorldSave();
-  }
-
-  public closeCityModal(): void {
-    if (!this.activeShop) return;
-    this.activeShop = null;
-    this.emitHudSnapshot();
-    this.requestPointerLock();
-  }
-
-  public selectDialogueChoice(optionId: string): void {
-    if (!this.activeChoice || !this.activeCampaignSlot || !this.activeMission) return;
-    const opt = this.activeChoice.options.find((o) => o.id === optionId);
-    if (!opt) return;
-
-    if (opt.cashCost && this.activeCampaignSlot.credits < opt.cashCost) {
-      this.sound.playDryFire();
-      this.pushStatusNotification('warning', 'Not Enough Cash', `You need $${opt.cashCost} for this option.`);
-      return;
-    }
-
-    if (opt.cashCost) {
-      this.activeCampaignSlot.credits -= opt.cashCost;
-      this.sound.playCashRegister();
-    }
-    if (opt.cashReward) {
-      this.activeCampaignSlot.credits += opt.cashReward;
-      this.sound.playCashRegister();
-    }
-    if (opt.repDelta) {
-      this.activeCampaignSlot.streetRep = Math.max(0, this.activeCampaignSlot.streetRep + opt.repDelta);
-    }
-    if (opt.storyFlag) {
-      this.activeCampaignSlot.storyFlags[this.activeChoice.id] = opt.storyFlag;
-    }
-    if (opt.wantedDelta && this.citySim) {
-      if (opt.wantedDelta > 0) {
-        this.citySim.reportCrime(opt.wantedDelta >= 2 ? 'assault' : 'robbery', this.playerPos);
-      } else {
-        this.citySim.clearWanted();
-      }
-    }
-
-    this.radioVoice.enqueue([opt.outcomeLine], true);
-
-    const stage = this.activeMission.stages[this.activeStageIndex];
-    this.activeChoice = null;
-
-    if (opt.spawnHostiles && stage) {
-      this.spawnStageEnemies(stage);
-      if (!opt.advanceStage) {
-        this.pendingChoiceCombatResolve = true;
-      }
-    }
-
-    if (opt.advanceStage) {
-      this.pendingChoiceCombatResolve = false;
-      this.activeStageIndex++;
-      this.beginCurrentMissionStage();
-    }
-
-    this.persistOpenWorldSave();
-    this.emitHudSnapshot();
-    this.requestPointerLock();
-  }
-
-  private triggerOpenWorldInteract(): void {
-    if (this.activeVehicle) {
-      // If parked right next to a gas pump while driving, pressing F/G or E outside refuels;
-      // Wait: if user is inside car at gas pump and nearbyInteraction is 'fuel_pump', handle refuel!
-      if (this.nearbyInteraction?.kind === 'fuel_pump' && this.citySim && this.builtOpenWorld) {
-        const fp = this.builtOpenWorld.fuelPumps.find((p) => p.def.id === this.nearbyInteraction!.id);
-        if (fp && !fp.destroyed && this.citySim.refuelVehicle(this.activeVehicle)) {
-          this.sound.playRefuelWrench();
-          this.pushStatusNotification('shield', 'Tank Refueled & Repaired', `${this.activeVehicle.label} at 100% fuel & hull.`);
-          return;
-        }
-      }
-      this.dismountVehicle();
-      return;
-    }
-    if (!this.nearbyInteraction || !this.builtOpenWorld || !this.activeCampaignSlot) return;
-
-    const item = this.nearbyInteraction;
-    if (item.kind === 'vehicle') {
-      const veh = this.builtOpenWorld.vehicles.find((v) => v.id === item.id);
-      if (veh) {
-        const carjacked = this.citySim?.hijackVehicle(veh) ?? false;
-        veh.occupied = true;
-        this.activeVehicle = veh;
-        this.vehicleCamPos.copy(this.camera.position);
-        this.isSliding = false;
-        this.isCrouching = false;
-        this.isAds = false;
-        this.fireHeld = false;
-        this.sound.playVehicleBoost();
-        if (carjacked) {
-          this.pushStatusNotification('warning', `Hijacked ${veh.label}`, 'Driver thrown out — watch out for NVPD!');
-        }
-        this.emitHudSnapshot();
-      }
-    } else if (item.kind === 'door') {
-      const door = this.builtOpenWorld.doors.find((d) => d.def.id === item.id);
-      if (door && this.citySim) {
-        this.citySim.toggleDoor(door);
-      }
-    } else if (item.kind === 'shop') {
-      this.openCityShop(item.id);
-    } else if (item.kind === 'safe') {
-      const villa = CITY_INTERIORS.find((i) => i.id === item.id);
-      if (villa && !this.activeCampaignSlot.robbedLocationIds.includes(villa.id)) {
-        const cash = villa.safeLootCash ?? 1250;
-        this.activeCampaignSlot.robbedLocationIds.push(villa.id);
-        this.activeCampaignSlot.credits += cash;
-        this.activeCampaignSlot.streetRep += 35;
-        this.sound.playCashRegister();
-        this.citySim?.reportCrime('robbery', this.playerPos);
-        this.pushStatusNotification('combat', `${villa.name} Safe Cracked · +$${cash}`, 'Escape before NVPD arrives!');
-        this.persistOpenWorldSave();
-      }
-    } else if (item.kind === 'atm') {
-      const atm = this.builtOpenWorld.atmNodes.find((a) => a.id === item.id);
-      if (atm && atm.cooldownTimer <= 0) {
-        atm.cooldownTimer = 45;
-        this.activeCampaignSlot.credits += 85;
-        this.sound.playCashRegister();
-        if (Math.random() < 0.35) {
-          this.citySim?.reportCrime('robbery', this.playerPos);
-        }
-        this.pushStatusNotification('combat', 'ATM Skimmed · +$85', 'Grabbed unmarked twenties from the dispenser.');
-        this.persistOpenWorldSave();
-      }
-    } else if (item.kind === 'vending') {
-      if (this.activeCampaignSlot.credits >= 20) {
-        this.activeCampaignSlot.credits -= 20;
-        this.health = Math.min(this.maxHealth, this.health + 25);
-        this.healFlashTimer = 0.3;
-        this.sound.playCashRegister();
-        this.pushStatusNotification('shield', 'Sprunk Soda (-$20)', 'Health restored +25 HP.');
-        this.persistOpenWorldSave();
-      } else {
+  public war20BuyOrEquipWeapon(
+    weaponId: WeaponId,
+    price: number,
+    alreadyOwned: boolean,
+  ): boolean {
+    if (this.mode !== 'war20') return false;
+    if (!alreadyOwned) {
+      if (this.war20Cash < price) {
         this.sound.playDryFire();
-        this.pushStatusNotification('warning', 'Insufficient Cash', 'Need $20 for Sprunk Soda.');
+        return false;
       }
-    } else if (item.kind === 'fuel_pump') {
-      const nearestVeh = this.builtOpenWorld.vehicles.find(
-        (v) => Math.hypot(v.position.x - this.playerPos.x, v.position.z - this.playerPos.z) < 8,
-      );
-      if (nearestVeh && this.citySim) {
-        this.citySim.refuelVehicle(nearestVeh);
-        this.sound.playRefuelWrench();
-        this.pushStatusNotification('shield', 'Refueled', `${nearestVeh.label} topped up to 100%.`);
-      }
-    } else if (item.kind === 'npc') {
-      const npc = this.citySim?.npcs.find((n) => n.id === item.id);
-      if (npc && this.citySim) {
-        this.citySim.talkToNpc(npc, this.playerPos);
-      }
-    } else if (item.kind === 'mission_beacon') {
-      this.launchOpenWorldMission(item.id);
-    } else if (item.kind === 'intel') {
-      const node = this.builtOpenWorld.intelNodes.find((n) => n.intelId === item.id);
-      const intelDef = OPEN_WORLD_INTEL.find((d) => d.id === item.id);
-      if (node && intelDef && !node.collected) {
-        node.collected = true;
-        node.group.visible = false;
-        if (!this.activeCampaignSlot.collectedIntelIds.includes(intelDef.id)) {
-          this.activeCampaignSlot.collectedIntelIds.push(intelDef.id);
-        }
-        this.activeCampaignSlot.credits += intelDef.creditReward;
-        this.awardCredits(intelDef.creditReward);
-        this.sound.playCashRegister();
-        this.pushStatusNotification(
-          'combat',
-          `Cash Stash: ${intelDef.title}`,
-          `${intelDef.loreText} (+$${intelDef.creditReward})`,
-          5200,
-        );
-        this.persistOpenWorldSave();
-      }
-    } else if (item.kind === 'hack_terminal') {
-      this.stageHoldTimer += 2.6;
-      this.sound.playUiClick();
-      this.triggerCallout('Decryption Pulse +25%');
+      this.war20Cash -= price;
+      this.callbacks.onWar20CashChange?.(this.war20Cash);
+      this.callbacks.onWar20WeaponUnlocked?.(weaponId);
     }
+
+    // Strict 1-Gun Rule in 20v20: lock every other weapon so only the chosen gun is carried
+    for (const id of ALL_WEAPON_ORDER) {
+      const st = this.weaponStates.get(id);
+      if (!st) continue;
+      st.unlocked = id === weaponId;
+      if (id === weaponId) {
+        const eff = this.getActiveStats(id);
+        st.magAmmo = eff.magazineSize;
+        st.reserveAmmo = eff.startingReserve;
+      }
+    }
+
+    this.activeWeaponId = weaponId;
+    const att = this.war20Attachments[weaponId] ?? getDefaultAttachmentsForWeapon(weaponId);
+    this.weaponController.applyWeaponAttachments(weaponId, att);
+    const eff = this.getActiveStats(weaponId);
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.isInspecting = false;
+    this.isGrenadeEquipped = false;
+    this.isAimingGrenade = false;
+    this.drawTimer = eff.drawTime;
+    this.weaponController.setActiveWeapon(weaponId, true, eff.drawTime);
+    this.sound.playUpgradePurchase();
+    this.emitHudSnapshot();
+    return true;
   }
 
-  private updateOpenWorldSimulation(dt: number): void {
-    if (!this.builtOpenWorld || !this.enemyManager || !this.activeCampaignSlot) return;
-
-    if (this.citySim) {
-      const horizSpeed = this.activeVehicle
-        ? Math.abs(this.activeVehicle.speed)
-        : Math.hypot(this.playerVel.x, this.playerVel.z);
-      this.citySim.update(
-        dt,
-        this.elapsedSeconds,
-        this.playerPos,
-        Boolean(this.activeVehicle),
-        horizSpeed,
-        this.radioVoice.getActiveSpeakerWorldPos(),
-        this.radioVoice.isSpeaking(),
-        Boolean(this.weaponController.container.visible && !this.activeVehicle),
-      );
-    }
-
-    // Run hostile syndicate / cartel AI in the world
-    this._tmpEyePos.set(
-      this.playerPos.x,
-      this.playerPos.y + this.currentEyeHeight,
-      this.playerPos.z,
-    );
-    this.enemyManager.update(
-      dt,
-      this.elapsedSeconds,
-      this.playerPos,
-      this._tmpEyePos,
-      (shot) => {
-        const mat = this.getProjMat(shot.colorHex);
-        const mesh = new THREE.Mesh(this.projGeo, mat);
-        mesh.scale.setScalar(shot.splashRadius ? 1.55 : shot.isHeavy ? 1.1 : 0.72);
-        mesh.position.copy(shot.origin);
-        this.scene.add(mesh);
-
-        this.enemyProjectiles.push({
-          mesh,
-          position: shot.origin,
-          velocity: shot.direction.multiplyScalar(shot.speed),
-          damage: shot.damage,
-          life: shot.gravity ? 4.8 : 3.5,
-          sourceX: shot.enemy.position.x,
-          sourceZ: shot.enemy.position.z,
-          gravity: shot.gravity,
-          splashRadius: shot.splashRadius,
-          colorHex: shot.colorHex,
-        });
-        this.sound.playEnemyFire(shot.origin.distanceTo(this.playerPos), shot.isHeavy);
-      },
-      (distance) => {
-        this.sound.playSniperCharge(distance);
-      },
-    );
-
-    // Check active mission stage objectives
-    if (this.activeMission) {
-      const stage = this.activeMission.stages[this.activeStageIndex];
-      if (stage) {
-        const dist = Math.hypot(
-          this.playerPos.x - stage.targetPos.x,
-          this.playerPos.z - stage.targetPos.z,
-        );
-        let stageDone = false;
-
-        if (stage.type === 'choice_encounter') {
-          if (!this.stageChoiceOpened && dist <= stage.radius && stage.choicePrompt) {
-            this.stageChoiceOpened = true;
-            this.activeChoice = stage.choicePrompt;
-            this.fireHeld = false;
-            this.adsHeld = false;
-            this.isAds = false;
-            this.keys = {};
-            if (document.pointerLockElement === this.renderer.domElement) {
-              document.exitPointerLock();
-            }
-            this.emitHudSnapshot();
-            return;
-          }
-          if (
-            this.pendingChoiceCombatResolve &&
-            this.stageEnemiesSpawned &&
-            this.enemyManager.getLivingCount() === 0
-          ) {
-            this.pendingChoiceCombatResolve = false;
-            stageDone = true;
-          }
-        } else if (stage.type === 'travel_to' || stage.type === 'extract') {
-          if (dist <= stage.radius) stageDone = true;
-        } else if (
-          stage.type === 'eliminate_squad' ||
-          stage.type === 'intercept_convoy' ||
-          stage.type === 'eliminate_hvt'
-        ) {
-          if (this.stageEnemiesSpawned && this.enemyManager.getLivingCount() === 0) {
-            stageDone = true;
-          }
-        } else if (stage.type === 'hack_terminal' || stage.type === 'hold_zone') {
-          const holdReq = stage.holdSeconds ?? 10;
-          if (dist <= stage.radius + 4) {
-            this.stageHoldTimer += dt;
-          }
-          if (this.stageHoldTimer >= holdReq) {
-            stageDone = true;
-          }
+  public war20UpdateAttachment(weaponId: WeaponId, attachments: EquippedAttachments): void {
+    this.war20Attachments[weaponId] = { ...attachments };
+    this.weaponController.applyWeaponAttachments(weaponId, attachments);
+    if (this.mode === 'war20' && this.activeWeaponId === weaponId) {
+      const st = this.weaponStates.get(weaponId);
+      const eff = this.getActiveStats(weaponId);
+      if (st) {
+        st.magAmmo = Math.min(st.magAmmo, eff.magazineSize);
+        if (st.magAmmo <= 0 && st.reserveAmmo > 0) {
+          st.magAmmo = eff.magazineSize;
         }
-
-        if (stageDone) {
-          if (stage.commsOnComplete && stage.commsOnComplete.length > 0) {
-            this.radioVoice.enqueue(stage.commsOnComplete);
-          }
-          this.activeStageIndex++;
-          this.beginCurrentMissionStage();
-        }
+        st.reserveAmmo = Math.max(st.reserveAmmo, eff.startingReserve);
       }
     }
+    this.emitHudSnapshot();
+  }
 
-    // Update nearby context-sensitive [E] interaction prompt
-    this.nearbyInteraction = null;
-    if (this.activeVehicle) {
-      const nearPump = this.builtOpenWorld.fuelPumps.find(
-        (fp) =>
-          !fp.destroyed &&
-          Math.hypot(fp.def.x - this.playerPos.x, fp.def.z - this.playerPos.z) < 5.6 &&
-          (this.activeVehicle!.fuel < 0.96 || this.activeVehicle!.hp < 98),
-      );
-      if (nearPump) {
-        this.nearbyInteraction = {
-          kind: 'fuel_pump',
-          id: nearPump.def.id,
-          label: 'Apex Fuel Pump',
-          promptText: `Press E to Refuel & Repair ${this.activeVehicle.label}`,
-        };
-      } else {
-        this.nearbyInteraction = {
-          kind: 'vehicle',
-          id: this.activeVehicle.id,
-          label: this.activeVehicle.label,
-          promptText: 'Press E to Exit Vehicle · Shift Boost',
-        };
-      }
+  public war20BuySupply(kind: 'armor' | 'ammo' | 'health', price: number): boolean {
+    if (this.mode !== 'war20') return false;
+    if (this.war20Cash < price) {
+      this.sound.playDryFire();
+      return false;
+    }
+    this.war20Cash -= price;
+    this.callbacks.onWar20CashChange?.(this.war20Cash);
+
+    if (kind === 'armor') {
+      this.shield = this.maxShield;
+      this.wasShieldDepleted = false;
+      this.sound.playPickup('shield');
+    } else if (kind === 'health') {
+      this.health = this.maxHealth;
+      this.healFlashTimer = 0.35;
+      this.wasLowHealthNotified = false;
+      this.sound.playPickup('health');
     } else {
-      if (this.activeMission) {
-        const stage = this.activeMission.stages[this.activeStageIndex];
-        if (stage && stage.type === 'hack_terminal') {
-          const d = Math.hypot(
-            this.playerPos.x - stage.targetPos.x,
-            this.playerPos.z - stage.targetPos.z,
-          );
-          if (d < 8) {
-            this.nearbyInteraction = {
-              kind: 'hack_terminal',
-              id: stage.id,
-              label: stage.title,
-              promptText: 'Press E to Boost Hack (+25%)',
-            };
-          }
-        }
+      const st = this.weaponStates.get(this.activeWeaponId);
+      if (st) {
+        const eff = this.getActiveStats(this.activeWeaponId);
+        st.magAmmo = eff.magazineSize;
+        st.reserveAmmo = eff.maxReserve;
       }
-
-      if (!this.nearbyInteraction && !this.activeMission) {
-        for (const mb of this.builtOpenWorld.missionBeacons) {
-          if (!mb.group.visible) continue;
-          const d = Math.hypot(this.playerPos.x - mb.pos.x, this.playerPos.z - mb.pos.z);
-          if (d < 5.2) {
-            const mDef = CAMPAIGN_MISSIONS.find((m) => m.id === mb.missionId);
-            if (mDef) {
-              this.nearbyInteraction = {
-                kind: 'mission_beacon',
-                id: mDef.id,
-                label: mDef.title,
-                promptText: `Press E to Start Job: ${mDef.title}`,
-              };
-              break;
-            }
-          }
-        }
-      }
-
-      // Interior Shops, Precinct Desk & Safehouse Counters
-      if (!this.nearbyInteraction) {
-        for (const inter of CITY_INTERIORS) {
-          if (
-            inter.kind === 'suburban_house' ||
-            inter.kind === 'bank' ||
-            inter.kind === 'warehouse' ||
-            inter.kind === 'tower_lobby' ||
-            !inter.keeperPos
-          ) {
-            continue;
-          }
-          const d = Math.hypot(this.playerPos.x - inter.keeperPos.x, this.playerPos.z - inter.keeperPos.z);
-          if (d < 3.9) {
-            this.nearbyInteraction = {
-              kind: 'shop',
-              id: inter.id,
-              label: inter.name,
-              promptText:
-                inter.kind === 'safehouse'
-                  ? 'Press E for Safehouse Stash, Rest & Heat Scrub'
-                  : inter.kind === 'precinct'
-                    ? 'Press E for Precinct Desk (Bribe / Clear Heat)'
-                    : `Press E to Shop / Rob ${inter.name}`,
-            };
-            break;
-          }
-        }
-      }
-
-      // Vaults & Bedroom Wall Safes
-      if (!this.nearbyInteraction) {
-        for (const inter of CITY_INTERIORS) {
-          if (!inter.safePos || this.activeCampaignSlot.robbedLocationIds.includes(inter.id)) continue;
-          const d = Math.hypot(this.playerPos.x - inter.safePos.x, this.playerPos.z - inter.safePos.z);
-          if (d < 3.2) {
-            this.nearbyInteraction = {
-              kind: 'safe',
-              id: inter.id,
-              label: `${inter.name} Safe`,
-              promptText: `Press E to Crack Safe (+$${inter.safeLootCash ?? 1250})`,
-            };
-            break;
-          }
-        }
-      }
-
-      // Street ATMs & Vending Machines
-      if (!this.nearbyInteraction) {
-        for (const atm of this.builtOpenWorld.atmNodes) {
-          const d = Math.hypot(this.playerPos.x - atm.pos.x, this.playerPos.z - atm.pos.z);
-          if (d < 3.1) {
-            if (atm.kind === 'vending') {
-              this.nearbyInteraction = {
-                kind: 'vending',
-                id: atm.id,
-                label: atm.label,
-                promptText: 'Press E to Buy Sprunk Soda ($20 · +25 HP)',
-              };
-              break;
-            } else if (atm.cooldownTimer <= 0) {
-              this.nearbyInteraction = {
-                kind: 'atm',
-                id: atm.id,
-                label: atm.label,
-                promptText: 'Press E to Skim / Withdraw $85 Cash',
-              };
-              break;
-            }
-          }
-        }
-      }
-
-      // Hinged Swinging Doors
-      if (!this.nearbyInteraction) {
-        for (const door of this.builtOpenWorld.doors) {
-          const cx = door.closedCollider.x;
-          const cz = door.closedCollider.z;
-          const d = Math.hypot(this.playerPos.x - cx, this.playerPos.z - cz);
-          if (d < 3.1) {
-            this.nearbyInteraction = {
-              kind: 'door',
-              id: door.def.id,
-              label: 'Door',
-              promptText: door.isOpen ? 'Press E to Close Door' : 'Press E to Open Door',
-            };
-            break;
-          }
-        }
-      }
-
-      if (!this.nearbyInteraction) {
-        for (const intel of this.builtOpenWorld.intelNodes) {
-          if (intel.collected) continue;
-          const d = Math.hypot(this.playerPos.x - intel.pos.x, this.playerPos.z - intel.pos.z);
-          if (d < 3.8) {
-            const def = OPEN_WORLD_INTEL.find((i) => i.id === intel.intelId);
-            this.nearbyInteraction = {
-              kind: 'intel',
-              id: intel.intelId,
-              label: def?.title ?? 'Cash Stash',
-              promptText: `Press E to Grab ${def?.title ?? 'Cash Stash'} (+$${def?.creditReward ?? 300})`,
-            };
-            break;
-          }
-        }
-      }
-
-      if (!this.nearbyInteraction) {
-        for (const veh of this.builtOpenWorld.vehicles) {
-          if (veh.occupied) continue;
-          const d = Math.hypot(this.playerPos.x - veh.position.x, this.playerPos.z - veh.position.z);
-          if (d < 4.6) {
-            this.nearbyInteraction = {
-              kind: 'vehicle',
-              id: veh.id,
-              label: veh.label,
-              promptText: veh.hasDriver
-                ? `Press E to Hijack ${veh.label}`
-                : `Press E to Drive ${veh.label}`,
-            };
-            break;
-          }
-        }
-      }
-
-      // Talk to Pedestrians / Homeowners
-      if (!this.nearbyInteraction && this.citySim) {
-        for (const npc of this.citySim.npcs) {
-          if (!npc.alive) continue;
-          const d = Math.hypot(this.playerPos.x - npc.pos.x, this.playerPos.z - npc.pos.z);
-          if (d < 3.3) {
-            this.nearbyInteraction = {
-              kind: 'npc',
-              id: npc.id,
-              label: npc.name,
-              promptText: `Press E to Talk to ${npc.name}`,
-            };
-            break;
-          }
-        }
-      }
+      this.grenadeCount = this.maxGrenades;
+      this.sound.playPickup('ammo');
     }
 
-    this.campaignAutoSaveTimer += dt;
-    if (this.campaignAutoSaveTimer >= 15) {
-      this.campaignAutoSaveTimer = 0;
-      this.persistOpenWorldSave();
-    }
+    this.emitHudSnapshot();
+    return true;
   }
 
-  public persistOpenWorldSave(): void {
-    if (this.mode !== 'open_world' || !this.activeCampaignSlot) return;
-    const deltaSec = Math.max(0, Math.round(this.elapsedSeconds - this.lastSavedElapsed));
-    this.lastSavedElapsed = this.elapsedSeconds;
-    this.activeCampaignSlot.playtimeSeconds += deltaSec;
-    this.activeCampaignSlot.updatedAt = Date.now();
-    this.activeCampaignSlot.playerPos = {
-      x: Number(this.playerPos.x.toFixed(1)),
-      y: Number(this.playerPos.y.toFixed(1)),
-      z: Number(this.playerPos.z.toFixed(1)),
-      yaw: Number(this.yaw.toFixed(3)),
-    };
-    this.activeCampaignSlot.activeMissionId = this.activeMission?.id ?? null;
-    this.activeCampaignSlot.activeStageIndex = this.activeStageIndex;
-    this.callbacks.onCampaignSaveUpdate?.({ ...this.activeCampaignSlot });
+  public war20BuySupport(kind: War20SupportId, priceOverride?: number): boolean {
+    if (this.mode !== 'war20') return false;
+    const def = WAR20_SUPPORT_CALLINS.find((s) => s.id === kind);
+    const price = priceOverride ?? def?.price ?? 150;
+    if (kind === 'airstrike' && this.war20AirstrikeCooldown > 0) {
+      this.sound.playDryFire();
+      return false;
+    }
+    if (this.war20Cash < price) {
+      this.sound.playDryFire();
+      return false;
+    }
+
+    this.war20Cash -= price;
+    this.callbacks.onWar20CashChange?.(this.war20Cash);
+    this.sound.playSupportCallIn(kind);
+
+    if (kind === 'supply') {
+      this.health = this.maxHealth;
+      this.shield = this.maxShield;
+      this.wasShieldDepleted = false;
+      this.wasLowHealthNotified = false;
+      this.healFlashTimer = 0.35;
+      const st = this.weaponStates.get(this.activeWeaponId);
+      if (st) {
+        const eff = this.getActiveStats(this.activeWeaponId);
+        st.magAmmo = eff.magazineSize;
+        st.reserveAmmo = eff.maxReserve;
+      }
+      this.grenadeCount = this.maxGrenades;
+      this.triggerCallout('SUPPLY DROP DEPLOYED');
+    } else if (kind === 'uav') {
+      this.war20UavRemaining = 25;
+      this.triggerCallout('UAV RECON SWEEP ACTIVE (25s)');
+    } else if (kind === 'overdrive') {
+      this.overdriveRemaining = Math.max(this.overdriveRemaining, 12);
+      this.triggerCallout('COMBAT STIM OVERDRIVE (12s)');
+    } else if (kind === 'airstrike') {
+      this.war20AirstrikeCooldown = 28;
+      this._rayOrigin.set(
+        this.playerPos.x,
+        this.playerPos.y + this.currentEyeHeight,
+        this.playerPos.z,
+      );
+      this._camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+      this._camQuat.setFromEuler(this._camEuler);
+      this._rayDir.set(0, 0, -1).applyQuaternion(this._camQuat).normalize();
+      const strikeHit = this.collision?.raycastWorld(this._rayOrigin, this._rayDir, 260);
+      const cx = strikeHit ? strikeHit.point.x : this.playerPos.x + this._rayDir.x * 65;
+      const cz = strikeHit ? strikeHit.point.z : this.playerPos.z + this._rayDir.z * 65;
+
+      for (let s = 0; s < 6; s++) {
+        this.war20AirstrikeVolley.push({
+          delay: 0.9 + s * 0.32,
+          x: cx + (Math.random() - 0.5) * 24,
+          z: cz + (Math.random() - 0.5) * 24,
+        });
+      }
+      this.triggerCallout('MORTAR BARRAGE INBOUND!');
+    }
+
+    this.emitHudSnapshot();
+    return true;
   }
 
-  private buildOpenWorldHudState(viewW: number, viewH: number): OpenWorldHudState | null {
-    if (this.mode !== 'open_world' || !this.activeCampaignSlot) return null;
+  public cycleWar20SquadOrder(): void {
+    if (this.mode !== 'war20' || !this.war20Controller) return;
+    const orderCycle: War20SquadOrder[] = ['advance', 'follow', 'hold'];
+    const idx = orderCycle.indexOf(this.war20SquadOrder);
+    this.war20SquadOrder = orderCycle[(idx + 1) % orderCycle.length];
+    this.war20Controller.squadOrder = this.war20SquadOrder;
+    const label =
+      this.war20SquadOrder === 'advance'
+        ? 'SQUAD ORDER: ADVANCE SECTORS'
+        : this.war20SquadOrder === 'follow'
+          ? 'SQUAD ORDER: ESCORT ME'
+          : 'SQUAD ORDER: HOLD OBJECTIVES';
+    this.triggerCallout(label);
+    this.sound.playWeaponSwitch();
+    this.emitHudSnapshot();
+  }
 
-    const reg = getRegionAtPosition(this.playerPos.x, this.playerPos.z);
-    const regionName = reg ? reg.name : 'New Veridia Boulevard';
-    const isFriendlyZone = Boolean(
-      reg && (reg.startsFriendly || this.activeCampaignSlot.liberatedRegions.includes(reg.id)),
-    );
+  private buildWar20HudState(): War20HudState | null {
+    if (this.mode !== 'war20' || !this.war20Controller) return null;
 
-    const stage = this.activeMission?.stages[this.activeStageIndex] ?? null;
-    let stageProgressRatio: number | null = null;
-    let stageProgressLabel: string | null = null;
-    if (stage) {
-      if (stage.type === 'hack_terminal' || stage.type === 'hold_zone') {
-        const req = stage.holdSeconds ?? 10;
-        stageProgressRatio = Math.min(1, this.stageHoldTimer / req);
-        stageProgressLabel = `${Math.round(stageProgressRatio * 100)}%`;
-      } else if (
-        stage.type === 'eliminate_squad' ||
-        stage.type === 'intercept_convoy' ||
-        stage.type === 'eliminate_hvt'
-      ) {
-        const alive = this.enemyManager?.getLivingCount() ?? 0;
-        stageProgressLabel = `${alive} HOSTILES LEFT`;
-      }
-    }
-
-    const screenMarkers: ScreenWaypointHud[] = [];
-    const projectMarker = (
-      wx: number,
-      wy: number,
-      wz: number,
-      label: string,
-      color: string,
-      sublabel?: string,
-    ) => {
-      const distM = Math.round(Math.hypot(wx - this.playerPos.x, wz - this.playerPos.z));
-      this._projVec.set(wx, wy, wz).project(this.camera);
-      const inFront = this._projVec.z < 1;
-      let sx = ((this._projVec.x + 1) / 2) * viewW;
-      let sy = ((-this._projVec.y + 1) / 2) * viewH;
-      if (!inFront) {
-        sx = viewW - sx;
-        sy = viewH - 60;
-      }
-      sx = THREE.MathUtils.clamp(sx, 48, viewW - 48);
-      sy = THREE.MathUtils.clamp(sy, 72, viewH - 92);
-      screenMarkers.push({
-        label,
-        sublabel,
-        screenX: sx,
-        screenY: sy,
-        distanceM: distM,
-        color,
-        inFront,
-      });
+    const classCountsBlue = {
+      sniper: 0,
+      shotgunner: 0,
+      rifleman: 0,
+      smg: 0,
+      heavy: 0,
+    };
+    const classCountsRed = {
+      sniper: 0,
+      shotgunner: 0,
+      rifleman: 0,
+      smg: 0,
+      heavy: 0,
     };
 
-    let waypointLabel: string | null = null;
-    let waypointDistanceM: number | null = null;
-
-    if (this.activeMission && stage) {
-      const ty = Math.max(getOpenWorldTerrainHeight(stage.targetPos.x, stage.targetPos.z), stage.targetPos.y);
-      projectMarker(stage.targetPos.x, ty + 4.5, stage.targetPos.z, stage.title, '#00D2FF', 'OBJECTIVE');
-      waypointLabel = stage.title;
-      waypointDistanceM = Math.round(
-        Math.hypot(stage.targetPos.x - this.playerPos.x, stage.targetPos.z - this.playerPos.z),
-      );
-    } else if (this.customWaypoint) {
-      projectMarker(
-        this.customWaypoint.x,
-        this.customWaypoint.y + 4,
-        this.customWaypoint.z,
-        this.customWaypoint.label,
-        '#38BDF8',
-        'GPS',
-      );
-      waypointLabel = this.customWaypoint.label;
-      waypointDistanceM = Math.round(
-        Math.hypot(this.customWaypoint.x - this.playerPos.x, this.customWaypoint.z - this.playerPos.z),
-      );
-    } else if (this.trackedMissionId) {
-      const m = CAMPAIGN_MISSIONS.find((item) => item.id === this.trackedMissionId);
-      if (m) {
-        const ty = getOpenWorldTerrainHeight(m.startBeaconPos.x, m.startBeaconPos.z);
-        projectMarker(m.startBeaconPos.x, ty + 5, m.startBeaconPos.z, m.codename, '#F59E0B', 'MISSION');
-        waypointLabel = m.title;
-        waypointDistanceM = Math.round(
-          Math.hypot(m.startBeaconPos.x - this.playerPos.x, m.startBeaconPos.z - this.playerPos.z),
-        );
-      }
+    for (const bot of this.war20Controller.bots) {
+      if (bot.team === 'blue') classCountsBlue[bot.classId]++;
+      else classCountsRed[bot.classId]++;
     }
 
-    const activeDialogue = this.radioVoice.getActiveHud();
-    const speakerWorldPos = this.radioVoice.getActiveSpeakerWorldPos();
-    let speechBubble: SpeechBubbleHud | null = null;
-    if (activeDialogue && speakerWorldPos && !this.activeCutscene) {
-      this._projVec.set(speakerWorldPos.x, speakerWorldPos.y + 2.22, speakerWorldPos.z).project(this.camera);
-      const inFront = this._projVec.z < 1;
-      if (inFront) {
-        speechBubble = {
-          speakerName: activeDialogue.callsign,
-          text: activeDialogue.text,
-          accentColor: activeDialogue.accentColor,
-          screenX: THREE.MathUtils.clamp(((this._projVec.x + 1) / 2) * viewW, 130, viewW - 130),
-          screenY: THREE.MathUtils.clamp(((-this._projVec.y + 1) / 2) * viewH, 70, viewH - 130),
-          inFront: true,
-        };
+    let objectiveLabel =
+      this.playerPos.z < -80
+        ? 'ASSAULTING RED RIDGE'
+        : this.playerPos.z > 120
+          ? 'BLUE FOB PERIMETER'
+          : 'CENTRAL VALLEY';
+    for (const sec of WAR20_SECTORS) {
+      if (Math.hypot(this.playerPos.x - sec.x, this.playerPos.z - sec.z) <= sec.radius + 6) {
+        objectiveLabel = `CONTESTING SECTOR ${sec.code} · ${sec.name.toUpperCase()}`;
+        break;
       }
     }
 
     return {
-      regionName,
-      isFriendlyZone,
-      cash: this.activeCampaignSlot.credits,
-      streetRep: this.activeCampaignSlot.streetRep,
-      wanted: this.citySim
-        ? this.citySim.getWantedHudState()
-        : { stars: 0, policeMode: 'none', arrestProgress: 0, searchTimerRatio: 0 },
-      activeMissionId: this.activeMission?.id ?? null,
-      activeMissionTitle: this.activeMission?.title ?? null,
-      activeMissionKind: this.activeMission?.kind ?? null,
-      stageTitle: stage?.title ?? null,
-      stageInstruction: stage?.instruction ?? null,
-      stageProgressRatio,
-      stageProgressLabel,
-      waypointLabel,
-      waypointDistanceM,
-      inVehicle: Boolean(this.activeVehicle),
-      vehicleLabel: this.activeVehicle?.label ?? null,
-      vehicleKind: this.activeVehicle?.kind ?? null,
-      vehicleSpeedKph: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
-      vehicleBoostRatio: this.activeVehicle ? this.activeVehicle.boostMeter : 0,
-      vehicleFuelRatio: this.activeVehicle ? this.activeVehicle.fuel : 1,
-      completedMissionsCount: this.activeCampaignSlot.completedMissionIds.length,
-      totalStoryMissionsCount: STORY_MISSION_COUNT,
-      liberatedRegionsCount: this.activeCampaignSlot.liberatedRegions.length,
-      collectedIntelCount: this.activeCampaignSlot.collectedIntelIds.length,
-      totalIntelCount: OPEN_WORLD_INTEL.length,
-      screenMarkers,
-      speechBubble,
-      activeChoice: this.activeChoice,
-      activeShop: this.activeShop,
+      blueAlive: this.war20BlueAlive,
+      redAlive: this.war20RedAlive,
+      blueTickets: this.war20Controller.blueTickets,
+      redTickets: this.war20Controller.redTickets,
+      maxTickets: 60,
+      warCash: this.war20Cash,
+      equippedWeaponId: this.activeWeaponId,
+      shopOpen: this.war20ShopOpen,
+      playerRespawnTimer: Math.max(0, this.war20RespawnTimer),
+      blueKills: this.war20Controller.blueKills,
+      redKills: this.war20Controller.redKills,
+      sectorObjectiveLabel: objectiveLabel,
+      classCountsBlue,
+      classCountsRed,
+      sectors: this.war20Controller.sectors.map((s) => ({ ...s })),
+      activeContract: this.war20Contract ? { ...this.war20Contract } : null,
+      squadOrder: this.war20SquadOrder,
+      uavRemaining: this.war20UavRemaining,
+      airstrikeCooldown: this.war20AirstrikeCooldown,
+      isSuppressedWeapon: this.getActiveStats(this.activeWeaponId).isSuppressed,
     };
   }
+
+  // =========================================================================
+  // COMBAT KNIFE (NORMAL MODE ONLY — STAB RMB, THROW LMB, STRICT 3 GROUND PICKUPS)
+  // =========================================================================
+
+  private spawnGroundedKnifePickup(hitX: number, hitY: number, hitZ: number): void {
+    const halfW = (this.sector?.arenaWidth ?? 64) * 0.5 - 1.2;
+    const halfD = (this.sector?.arenaDepth ?? 64) * 0.5 - 1.2;
+    const landX = THREE.MathUtils.clamp(hitX, -halfW, halfW);
+    const landZ = THREE.MathUtils.clamp(hitZ, -halfD, halfD);
+    const groundY = this.collision
+      ? this.collision.getGroundHeightAt(landX, landZ, hitY + 0.85, 0.75)
+      : 0;
+
+    const mesh = createThrowingKnifeMesh();
+    mesh.position.set(landX, groundY + 0.06, landZ);
+    mesh.rotation.set(Math.PI * 0.42, Math.random() * Math.PI * 2, 0.14);
+
+    const ringGeo = new THREE.RingGeometry(0.28, 0.4, 20);
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.set(0, -0.02, 0);
+    mesh.add(ringMesh);
+
+    this.scene.add(mesh);
+    this.stuckKnives.push({
+      mesh,
+      ringMesh,
+      position: new THREE.Vector3(landX, groundY + 0.06, landZ),
+      age: 0,
+    });
+  }
+
+  private executeKnifeStab(): void {
+    if (this.mode === 'war20') return;
+    if (this.throwingKnifeCount <= 0) {
+      this.sound.playDryFire();
+      this.triggerCallout('0/3 KNIVES — PICK UP FROM GROUND');
+      return;
+    }
+    if (this.knifeMeleeCooldown > 0) return;
+
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
+    this.knifeMeleeCooldown = 0.5;
+    this.isAds = false;
+    this.weaponController.triggerKnifeStab();
+    this.sound.playKnifeSlash();
+
+    this._rayOrigin.set(this.playerPos.x, this.playerPos.y + this.currentEyeHeight, this.playerPos.z);
+    this._camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this._camQuat.setFromEuler(this._camEuler);
+    this._rayDir.set(0, 0, -1).applyQuaternion(this._camQuat).normalize();
+
+    const meleeRange = 3.25;
+    let anyHit = false;
+    let anyKill = false;
+    const baseStabDmg = Math.round(135 * suit.knifeDamageMult);
+
+    if (this.enemyManager) {
+      for (const e of this.enemyManager.enemies) {
+        if (e.state === 'dead') continue;
+        this._tmpCenter.set(e.position.x, e.position.y + e.archetype.colliderHeight * 0.5, e.position.z);
+        const d = this._rayOrigin.distanceTo(this._tmpCenter);
+        if (d <= meleeRange) {
+          this._tmpPushDir.subVectors(this._tmpCenter, this._rayOrigin).normalize();
+          if (this._tmpPushDir.dot(this._rayDir) > 0.5) {
+            const res = this.enemyManager.applyDamage(e, baseStabDmg, this._rayDir, false, 1.5);
+            this.damageDealt += res.appliedDamage;
+            this.pushFloatingDamage(this._tmpCenter, res.appliedDamage, true, res.hitShield);
+            anyHit = true;
+            if (res.killed) {
+              anyKill = true;
+              this.handleEnemyKilled(e, 'K-TAC KNIFE', this.activeWeaponId, false, false, null);
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    if (!anyHit && this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
+      this._tmpCenter.set(this.rivalDuel.position.x, this.rivalDuel.position.y + 1.0, this.rivalDuel.position.z);
+      const d = this._rayOrigin.distanceTo(this._tmpCenter);
+      if (d <= meleeRange) {
+        this._tmpPushDir.subVectors(this._tmpCenter, this._rayOrigin).normalize();
+        if (this._tmpPushDir.dot(this._rayDir) > 0.5) {
+          const res = this.rivalDuel.applyDamage(baseStabDmg, false);
+          this.damageDealt += baseStabDmg;
+          this.pushFloatingDamage(this._tmpCenter, baseStabDmg, true, res.shieldHit);
+          anyHit = true;
+          if (res.killed) {
+            anyKill = true;
+            this.handleRivalKilledInDuel('K-TAC KNIFE', this.activeWeaponId, false, false, null);
+          }
+        }
+      }
+    }
+
+    if (anyHit) {
+      this.hitMarkerTimer = 0.18;
+      this.hitMarkerHeadshot = true;
+      if (anyKill) this.killMarkerTimer = 0.25;
+      this.sound.playKnifeHit(anyKill);
+    } else if (this.collision) {
+      const worldHit = this.collision.raycastWorld(this._rayOrigin, this._rayDir, 2.5);
+      if (worldHit) {
+        this.sound.playKnifeHit(false);
+        this.particleSystem.spawnSurfaceImpact(
+          worldHit.materialType,
+          worldHit.point.x,
+          worldHit.point.y,
+          worldHit.point.z,
+          worldHit.normal.x,
+          worldHit.normal.y,
+          worldHit.normal.z,
+          0x94a3b8,
+          0.6,
+        );
+      }
+    }
+  }
+
+  private executeThrowKnife(): void {
+    if (this.mode === 'war20') return;
+    if (this.throwingKnifeCount <= 0) {
+      this.sound.playDryFire();
+      this.triggerCallout('0/3 KNIVES — PICK UP THROWN KNIVES');
+      return;
+    }
+
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
+    this.throwingKnifeCount--;
+    this.weaponController.triggerKnifeThrow();
+    this.sound.playKnifeSlash();
+
+    this._rayOrigin.set(this.playerPos.x, this.playerPos.y + this.currentEyeHeight - 0.08, this.playerPos.z);
+    this._camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this._camQuat.setFromEuler(this._camEuler);
+    this._rayDir.set(0, 0, -1).applyQuaternion(this._camQuat).normalize();
+
+    const mesh = createThrowingKnifeMesh();
+    mesh.position.copy(this._rayOrigin);
+    mesh.quaternion.copy(this._camQuat);
+    this.scene.add(mesh);
+
+    this.thrownKnives.push({
+      mesh,
+      position: this._rayOrigin.clone(),
+      velocity: this._rayDir.clone().multiplyScalar(38 * suit.knifeThrowSpeedMult).addScaledVector(this.playerVel, 0.3),
+      life: 4.5,
+    });
+    this.emitHudSnapshot();
+  }
+
+  private updateKnives(dt: number): void {
+    if (this.knifeMeleeCooldown > 0) this.knifeMeleeCooldown = Math.max(0, this.knifeMeleeCooldown - dt);
+    if (this.mode === 'war20') return;
+
+    const suit = getEffectiveSuitStats(this.suitUpgrades);
+
+    // 1. Update airborne throwing knives — every throw always settles onto ground to be retrieved
+    for (let i = this.thrownKnives.length - 1; i >= 0; i--) {
+      const tk = this.thrownKnives[i];
+      tk.life -= dt;
+      tk.velocity.y -= 12.0 * dt;
+      const stepDist = tk.velocity.length() * dt;
+      this._projVec.copy(tk.velocity).normalize();
+      const worldHit = this.collision?.raycastWorld(tk.position, this._projVec, stepDist + 0.25) ?? null;
+
+      let hitPos: THREE.Vector3 | null = null;
+      const nextPos = tk.position.clone().addScaledVector(tk.velocity, dt);
+
+      if (this.enemyManager) {
+        for (const e of this.enemyManager.enemies) {
+          if (e.state === 'dead') continue;
+          const cy = e.archetype.isFlying
+            ? e.rig.bodyGroup.position.y
+            : e.position.y + e.archetype.colliderHeight * 0.55;
+          if (Math.hypot(nextPos.x - e.position.x, nextPos.y - cy, nextPos.z - e.position.z) < e.archetype.colliderRadius + 0.45) {
+            const isHead = nextPos.y > e.position.y + e.archetype.headHeightOffset - 0.3;
+            const dmg = Math.round((isHead ? 230 * suit.critBonusMult : 145) * suit.knifeDamageMult);
+            const res = this.enemyManager.applyDamage(e, dmg, this._projVec, false, 1.35);
+            this.damageDealt += res.appliedDamage;
+            this.pushFloatingDamage(nextPos, res.appliedDamage, isHead, res.hitShield);
+            this.hitMarkerTimer = 0.16;
+            if (res.killed) this.killMarkerTimer = 0.24;
+            this.sound.playKnifeHit(res.killed);
+            if (res.killed) this.handleEnemyKilled(e, 'K-TAC KNIFE', this.activeWeaponId, isHead, false, null);
+            hitPos = nextPos.clone();
+            break;
+          }
+        }
+      }
+
+      if (!hitPos && this.rivalDuel && this.rivalDuel.alive && this.duelPhase === 'fighting') {
+        if (Math.hypot(nextPos.x - this.rivalDuel.position.x, nextPos.y - (this.rivalDuel.position.y + 1.05), nextPos.z - this.rivalDuel.position.z) < 0.85) {
+          const dmg = Math.round(145 * suit.knifeDamageMult);
+          const res = this.rivalDuel.applyDamage(dmg, true);
+          this.damageDealt += dmg;
+          this.pushFloatingDamage(nextPos, dmg, true, res.shieldHit);
+          this.hitMarkerTimer = 0.16;
+          if (res.killed) this.killMarkerTimer = 0.24;
+          this.sound.playKnifeHit(res.killed);
+          if (res.killed) this.handleRivalKilledInDuel('K-TAC KNIFE', this.activeWeaponId, true, false, null);
+          hitPos = nextPos.clone();
+        }
+      }
+
+      if (hitPos) {
+        this.scene.remove(tk.mesh);
+        this.spawnGroundedKnifePickup(hitPos.x, hitPos.y, hitPos.z);
+        this.thrownKnives.splice(i, 1);
+      } else if (worldHit) {
+        this.scene.remove(tk.mesh);
+        this.spawnGroundedKnifePickup(worldHit.point.x, worldHit.point.y, worldHit.point.z);
+        this.thrownKnives.splice(i, 1);
+      } else if (tk.life <= 0) {
+        this.scene.remove(tk.mesh);
+        this.spawnGroundedKnifePickup(nextPos.x, nextPos.y, nextPos.z);
+        this.thrownKnives.splice(i, 1);
+      } else {
+        tk.position.copy(nextPos);
+        tk.mesh.position.copy(nextPos);
+        tk.mesh.rotateX(-18 * dt);
+      }
+    }
+
+    // 2. Grounded knife retrieval (auto-pickup when walking over + glowing cyan beacon ring)
+    const pickupRadiusSq = suit.knifePickupRadius * suit.knifePickupRadius;
+    for (let i = this.stuckKnives.length - 1; i >= 0; i--) {
+      const sk = this.stuckKnives[i];
+      sk.age += dt;
+      const pulse = 0.88 + 0.18 * Math.sin(this.elapsedSeconds * 5 + i);
+      sk.ringMesh.scale.setScalar(pulse);
+
+      if (sk.age > 0.32 && this.throwingKnifeCount < this.maxThrowingKnives) {
+        const dx = sk.position.x - this.playerPos.x;
+        const dz = sk.position.z - this.playerPos.z;
+        const dy = Math.abs(sk.position.y - this.playerPos.y);
+        if (dx * dx + dz * dz <= pickupRadiusSq && dy < 2.2) {
+          this.throwingKnifeCount++;
+          this.scene.remove(sk.mesh);
+          this.stuckKnives.splice(i, 1);
+          this.sound.playPickup('ammo');
+          this.pushStatusNotification(
+            'ammo',
+            'Combat Knife Recovered',
+            `${this.throwingKnifeCount}/${this.maxThrowingKnives} knives ready`,
+            1800,
+          );
+          this.emitHudSnapshot();
+        }
+      }
+    }
+  }
+
+  private computeInteractionPrompt(): string | null {
+    if (this.mode !== 'war20') {
+      for (const sk of this.stuckKnives) {
+        if (sk.position.distanceToSquared(this.playerPos) <= 3.5 * 3.5 && this.throwingKnifeCount < this.maxThrowingKnives) {
+          return `[${this.settings.keybinds.interact.replace('Key', '')}] Pick Up Combat Knife (${this.throwingKnifeCount}/${this.maxThrowingKnives})`;
+        }
+      }
+    }
+    return null;
+  }
+
+  private handleInteractAction(): void {
+    if (this.mode === 'war20') return;
+    for (let i = 0; i < this.stuckKnives.length; i++) {
+      const sk = this.stuckKnives[i];
+      if (sk.position.distanceToSquared(this.playerPos) <= 3.5 * 3.5 && this.throwingKnifeCount < this.maxThrowingKnives) {
+        this.throwingKnifeCount++;
+        this.scene.remove(sk.mesh);
+        this.stuckKnives.splice(i, 1);
+        this.sound.playPickup('ammo');
+        this.emitHudSnapshot();
+        return;
+      }
+    }
+  }
+
 
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
@@ -5765,129 +5392,45 @@ export class GameEngine {
       this.running &&
       !this.paused &&
       !this.matchEnded &&
-      !this.activeChoice &&
-      !this.activeShop
+      !this.war20ShopOpen
     ) {
       this.callbacks.onPauseRequested();
     }
     this.emitHudSnapshot();
   };
 
-  private onKeyDown = (e: KeyboardEvent): void => {
-    if (!this.running || this.matchEnded) return;
+  private handleBindingDown(code: string): void {
     const kb = this.settings.keybinds;
 
-    if (this.activeShop) {
-      if (e.code === 'Escape' || e.code === 'KeyE') {
-        this.closeCityModal();
-      }
-      return;
-    }
-    if (this.activeChoice) {
-      return;
-    }
-
-    if (e.code === kb.pause || (e.code === 'Escape' && !this.pointerLocked)) {
-      this.callbacks.onPauseRequested();
-      return;
-    }
-
-    if (this.paused) return;
-
-    if (this.activeCutscene) {
-      if (e.code === 'Space') {
-        e.preventDefault();
-        this.skipCutscene();
-      }
-      return;
-    }
-
-    const wasHeld = Boolean(this.keys[e.code]);
-    this.keys[e.code] = true;
-
-    if (!wasHeld) {
-      if (
-        this.mode === 'open_world' &&
-        (e.code === 'KeyE' || e.code === 'KeyF') &&
-        (this.activeVehicle || this.nearbyInteraction)
-      ) {
-        this.triggerOpenWorldInteract();
+    if (code === kb.fire) {
+      if (this.mode !== 'war20' && this.activeHotbarKind === 'knife') {
+        this.executeThrowKnife();
         return;
       }
-
-      if (!this.activeVehicle) {
-        if (e.code === kb.reload) this.startReload();
-        if (e.code === kb.dash) this.triggerDash();
-        if (e.code === kb.slide) this.triggerSlide();
-        if (e.code === kb.cycleGrenade) this.cycleGrenadeType();
-        if (e.code === kb.inspect && !this.isReloading) {
-          this.isInspecting = true;
-          this.inspectTimer = 2.1;
-          this.weaponController.triggerInspect();
-          this.sound.playWeaponInspect();
-        }
-        if (e.code === kb.grenade && this.grenadeCount > 0 && !this.isAimingGrenade) {
-          this.isReloading = false;
-          this.reloadTimer = 0;
-          this.isInspecting = false;
-          this.inspectTimer = 0;
-          this.isAds = false;
-          this.isGrenadeEquipped = false;
+      if (this.isAimingGrenade || (this.mode !== 'war20' && this.activeHotbarKind === 'grenade')) {
+        if (!this.isAimingGrenade && this.grenadeCount > 0) {
           this.isAimingGrenade = true;
-          this.sound.playGrenadePin();
-          this.emitHudSnapshot();
         }
-        if (e.code === 'Digit6') {
-          this.toggleGrenadeEquip();
-        }
-      }
-    }
-
-    if (!this.activeVehicle) {
-      if (e.code === 'Digit1') this.switchWeapon('carbine');
-      if (e.code === 'Digit2') this.switchWeapon('shotgun');
-      if (e.code === 'Digit3') this.switchWeapon('railgun');
-      if (e.code === 'Digit4') this.switchWeapon('smg');
-      if (e.code === 'Digit5') this.switchWeapon('revolver');
-    }
-  };
-
-  private onKeyUp = (e: KeyboardEvent): void => {
-    this.keys[e.code] = false;
-    if (
-      e.code === this.settings.keybinds.grenade &&
-      this.isAimingGrenade &&
-      !this.isGrenadeEquipped
-    ) {
-      this.releaseThrownGrenade(false);
-    }
-  };
-
-  private onMouseDown = (e: MouseEvent): void => {
-    if (!this.running || this.paused || this.matchEnded) return;
-    if (this.activeCutscene || this.activeVehicle || this.activeChoice || this.activeShop) return;
-    this.sound.init();
-
-    if (!this.pointerLocked) {
-      this.requestPointerLock();
-      this.dragLooking = true;
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
-    }
-
-    if (e.button === 0) {
-      if (this.isAimingGrenade) {
         this.releaseThrownGrenade(true);
         return;
       }
       this.fireHeld = true;
       this.semiTriggerConsumed = false;
-    } else if (e.button === 2) {
-      if (this.isAimingGrenade) {
+      return;
+    }
+
+    if (code === kb.ads) {
+      if (this.mode !== 'war20' && this.activeHotbarKind === 'knife') {
+        this.executeKnifeStab();
+        return;
+      }
+      if (this.isAimingGrenade || (this.mode !== 'war20' && this.activeHotbarKind === 'grenade')) {
         this.isAimingGrenade = false;
         this.isGrenadeEquipped = false;
+        this.activeHotbarKind = 'weapon';
         this.adsHeld = false;
         this.isAds = false;
+        this.sound.playWeaponSwitch();
         this.emitHudSnapshot();
       } else {
         this.adsHeld = true;
@@ -5900,27 +5443,143 @@ export class GameEngine {
           this.emitHudSnapshot();
         }
       }
+      return;
     }
-  };
 
-  private onMouseUp = (e: MouseEvent): void => {
-    this.dragLooking = false;
-    if (e.button === 0) {
+    if (code === kb.reload) {
+      if (this.mode === 'war20' || this.activeHotbarKind === 'weapon') {
+        this.startReload();
+      }
+    }
+    if (code === kb.dash) this.triggerDash();
+    if (code === kb.slide) this.triggerSlide();
+    if (code === kb.interact) this.handleInteractAction();
+    if (code === kb.cycleGrenade) this.cycleGrenadeType();
+    if (code === kb.inspect && !this.isReloading) {
+      this.isInspecting = true;
+      this.inspectTimer = 2.1;
+      this.weaponController.triggerInspect();
+      this.sound.playWeaponInspect();
+    }
+    if (code === kb.grenade && this.grenadeCount > 0 && !this.isAimingGrenade) {
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.isInspecting = false;
+      this.inspectTimer = 0;
+      this.isAds = false;
+      this.isGrenadeEquipped = false;
+      this.isAimingGrenade = true;
+      this.sound.playGrenadePin();
+      this.emitHudSnapshot();
+    }
+    if (this.mode === 'war20') {
+      if (code === 'Digit6') this.war20BuySupport('supply');
+      if (code === 'Digit7') this.war20BuySupport('uav');
+      if (code === 'Digit8') this.war20BuySupport('overdrive');
+      if (code === 'Digit9') this.war20BuySupport('airstrike');
+      if (code === 'KeyV') this.cycleWar20SquadOrder();
+    } else {
+      if (code === kb.slot1) this.selectHotbarSlot(0);
+      if (code === kb.slot2) this.selectHotbarSlot(1);
+      if (code === kb.slot3) this.selectHotbarSlot(2);
+      if (code === kb.slot4) this.selectHotbarSlot(3);
+      if (code === kb.slot5) this.selectHotbarSlot(4);
+    }
+  }
+
+  private handleBindingUp(code: string): void {
+    const kb = this.settings.keybinds;
+    if (code === kb.fire) {
       this.fireHeld = false;
       this.semiTriggerConsumed = false;
-    } else if (e.button === 2) {
+    }
+    if (code === kb.ads) {
       this.adsHeld = false;
       if (this.isAds) {
         this.isAds = false;
         this.emitHudSnapshot();
       }
     }
+    if (code === kb.grenade && this.isAimingGrenade && !this.isGrenadeEquipped) {
+      this.releaseThrownGrenade(false);
+    }
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (!this.running || this.matchEnded) return;
+    const kb = this.settings.keybinds;
+
+    if (e.code === kb.shop && this.mode === 'war20' && !this.paused) {
+      e.preventDefault();
+      this.callbacks.onWar20ShopToggle?.();
+      return;
+    }
+
+    if (this.war20ShopOpen) {
+      if (e.code === 'Escape' || e.code === kb.pause) {
+        this.callbacks.onWar20ShopToggle?.();
+      }
+      return;
+    }
+
+    if (e.code === kb.pause || (e.code === 'Escape' && !this.pointerLocked)) {
+      this.callbacks.onPauseRequested();
+      return;
+    }
+
+    if (this.paused) return;
+
+    const wasHeld = Boolean(this.keys[e.code]);
+    this.keys[e.code] = true;
+
+    if (!wasHeld) {
+      this.handleBindingDown(e.code);
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys[e.code] = false;
+    this.handleBindingUp(e.code);
+  };
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (!this.running || this.paused || this.matchEnded || this.war20ShopOpen) return;
+    this.sound.init();
+
+    if (!this.pointerLocked) {
+      this.requestPointerLock();
+      this.dragLooking = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+
+    const code = `Mouse${e.button}`;
+    const wasHeld = Boolean(this.keys[code]);
+    this.keys[code] = true;
+
+    if (code === this.settings.keybinds.shop && this.mode === 'war20') {
+      this.callbacks.onWar20ShopToggle?.();
+      return;
+    }
+
+    if (!wasHeld) {
+      this.handleBindingDown(code);
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent): void => {
+    this.dragLooking = false;
+    const code = `Mouse${e.button}`;
+    this.keys[code] = false;
+    this.handleBindingUp(code);
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (!this.running || this.paused || this.matchEnded) return;
+    if (!this.running || this.paused || this.matchEnded || this.war20ShopOpen) return;
 
+    const kb = this.settings.keybinds;
     if (
+      kb.ads === 'Mouse2' &&
       typeof e.buttons === 'number' &&
       (e.buttons & 2) !== 0 &&
       !this.isAimingGrenade &&
@@ -5968,17 +5627,23 @@ export class GameEngine {
   };
 
   private onWheel = (e: WheelEvent): void => {
-    if (!this.running || this.paused || this.matchEnded || this.activeChoice || this.activeShop) return;
-    const idx = WEAPON_ORDER.indexOf(this.activeWeaponId);
+    if (!this.running || this.paused || this.matchEnded || this.war20ShopOpen) return;
+    if (this.mode === 'war20') return;
+
+    const currentItem: HotbarSlotItem =
+      this.activeHotbarKind === 'knife'
+        ? 'knife'
+        : this.activeHotbarKind === 'grenade'
+          ? 'grenade'
+          : this.activeWeaponId === this.normalSelectedGuns[1]
+            ? 'gun1'
+            : this.activeWeaponId === this.normalSelectedGuns[2]
+              ? 'gun2'
+              : 'gun0';
+    const curSlotIdx = Math.max(0, this.hotbarOrder.indexOf(currentItem));
     const dir = e.deltaY > 0 ? 1 : -1;
-    for (let step = 1; step <= WEAPON_ORDER.length; step++) {
-      const nextIdx = (idx + dir * step + WEAPON_ORDER.length * 2) % WEAPON_ORDER.length;
-      const cand = WEAPON_ORDER[nextIdx];
-      if (this.weaponStates.get(cand)?.unlocked) {
-        this.switchWeapon(cand);
-        break;
-      }
-    }
+    const nextSlotIdx = (curSlotIdx + dir + this.hotbarOrder.length) % this.hotbarOrder.length;
+    this.selectHotbarSlot(nextSlotIdx);
   };
 
   private onContextMenu = (e: MouseEvent): void => {

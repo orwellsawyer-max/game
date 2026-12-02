@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GrenadeId, WeaponId } from '../types';
+import { getWeaponArchetype } from '../data/weapons';
+import { GrenadeId, WeaponArchetype, WeaponId } from '../types';
 import {
   createBeveledBoxGeo,
   createLatheGeo,
@@ -110,128 +111,153 @@ const MC_BLOCK_W = MC_PIXEL * 16; // 0.0832m crisp rectangular arm width
  * angled foregrips, shotgun pump ribs, and revolver wood grips without clipping
  * into holographic optics or sniper sightlines during ADS.
  */
-const WEAPON_GRIP_PROFILES: Record<WeaponId, WeaponGripProfile> = {
-  carbine: {
-    rightPosOffset: [0.002, -0.004, 0.004],
-    rightEuler: [0.24, 0.08, -Math.PI * 0.46],
-    rightAdsEuler: [0.22, 0.05, -Math.PI * 0.47],
-    rightAdsOffset: [0.004, -0.006, 0.008],
-    leftPosOffset: [0.0, -0.004, 0.002],
-    leftEuler: [0.09, -0.28, Math.PI * 0.68],
-    leftAdsEuler: [0.08, -0.26, Math.PI * 0.70],
-    leftAdsOffset: [-0.004, -0.005, 0.0],
-    leftSprintOffset: [0.01, -0.012, 0.018],
-    leftSprintEuler: [0.16, -0.34, Math.PI * 0.62],
-    rightSprintOffset: [0.0, -0.006, 0.008],
-    rightSprintEuler: [0.28, 0.14, -Math.PI * 0.42],
-    rightIndexRestCurl: 0.22,
-    rightIndexFireCurl: 0.92,
-    rightGripCurl: 1.12,
-    rightThumbCurl: 0.64,
-    leftIndexCurl: 0.92,
-    leftGripCurl: 1.05,
-    leftThumbCurl: 0.56,
-    magHoldEuler: [0.18, -0.25, Math.PI * 0.56],
-    rackHoldEuler: [0.04, -0.22, Math.PI * 0.62],
-    elbowPoleBias: [0.62, -0.78, 0.12],
-  },
-  shotgun: {
-    rightPosOffset: [0.002, -0.005, 0.005],
-    rightEuler: [0.26, 0.07, -Math.PI * 0.46],
-    rightAdsEuler: [0.24, 0.05, -Math.PI * 0.47],
-    rightAdsOffset: [0.004, -0.006, 0.006],
-    leftPosOffset: [-0.002, -0.006, 0.0],
-    leftEuler: [0.06, -0.22, Math.PI * 0.73],
-    leftAdsEuler: [0.05, -0.2, Math.PI * 0.75],
-    leftAdsOffset: [-0.002, -0.008, 0.0],
-    leftSprintOffset: [0.008, -0.01, 0.015],
-    leftSprintEuler: [0.12, -0.28, Math.PI * 0.68],
-    rightSprintOffset: [0.0, -0.006, 0.006],
-    rightSprintEuler: [0.28, 0.12, -Math.PI * 0.43],
-    rightIndexRestCurl: 0.24,
-    rightIndexFireCurl: 0.95,
-    rightGripCurl: 1.15,
-    rightThumbCurl: 0.66,
-    leftIndexCurl: 0.88,
-    leftGripCurl: 1.02,
-    leftThumbCurl: 0.54,
-    magHoldEuler: [0.22, -0.15, Math.PI * 0.88],
-    rackHoldEuler: [0.08, -0.22, Math.PI * 0.72],
-    elbowPoleBias: [0.64, -0.76, 0.14],
-  },
-  railgun: {
-    rightPosOffset: [0.003, -0.004, 0.004],
-    rightEuler: [0.24, 0.08, -Math.PI * 0.46],
-    rightAdsEuler: [0.22, 0.06, -Math.PI * 0.47],
-    rightAdsOffset: [0.005, -0.006, 0.008],
-    leftPosOffset: [-0.002, -0.005, 0.002],
-    leftEuler: [0.08, -0.27, Math.PI * 0.69],
-    leftAdsEuler: [0.07, -0.24, Math.PI * 0.71],
-    leftAdsOffset: [-0.004, -0.007, 0.0],
-    leftSprintOffset: [0.012, -0.012, 0.02],
-    leftSprintEuler: [0.15, -0.32, Math.PI * 0.63],
-    rightSprintOffset: [0.0, -0.006, 0.008],
-    rightSprintEuler: [0.27, 0.14, -Math.PI * 0.42],
-    rightIndexRestCurl: 0.2,
-    rightIndexFireCurl: 0.94,
-    rightGripCurl: 1.12,
-    rightThumbCurl: 0.62,
-    leftIndexCurl: 0.9,
-    leftGripCurl: 1.04,
-    leftThumbCurl: 0.56,
-    magHoldEuler: [0.2, -0.24, Math.PI * 0.55],
-    rackHoldEuler: [0.05, -0.24, Math.PI * 0.61],
-    elbowPoleBias: [0.65, -0.75, 0.1],
-  },
-  smg: {
-    rightPosOffset: [0.001, -0.004, 0.003],
-    rightEuler: [0.25, 0.08, -Math.PI * 0.46],
-    rightAdsEuler: [0.23, 0.06, -Math.PI * 0.47],
-    rightAdsOffset: [0.003, -0.006, 0.006],
-    leftPosOffset: [0.0, -0.004, 0.0],
-    leftEuler: [0.09, -0.29, Math.PI * 0.66],
-    leftAdsEuler: [0.08, -0.26, Math.PI * 0.69],
-    leftAdsOffset: [-0.003, -0.006, 0.0],
-    leftSprintOffset: [0.008, -0.01, 0.014],
-    leftSprintEuler: [0.14, -0.34, Math.PI * 0.6],
-    rightSprintOffset: [0.0, -0.005, 0.006],
-    rightSprintEuler: [0.28, 0.14, -Math.PI * 0.42],
-    rightIndexRestCurl: 0.22,
-    rightIndexFireCurl: 0.9,
-    rightGripCurl: 1.1,
-    rightThumbCurl: 0.62,
-    leftIndexCurl: 0.96,
-    leftGripCurl: 1.08,
-    leftThumbCurl: 0.58,
-    magHoldEuler: [0.24, -0.22, Math.PI * 0.54],
-    rackHoldEuler: [0.04, -0.26, Math.PI * 0.64],
-    elbowPoleBias: [0.58, -0.8, 0.14],
-  },
-  revolver: {
-    rightPosOffset: [0.002, -0.005, 0.003],
-    rightEuler: [0.26, 0.08, -Math.PI * 0.45],
-    rightAdsEuler: [0.24, 0.06, -Math.PI * 0.46],
-    rightAdsOffset: [0.004, -0.007, 0.005],
-    leftPosOffset: [0.002, -0.006, 0.002],
-    leftEuler: [0.28, -0.34, Math.PI * 0.45],
-    leftAdsEuler: [0.27, -0.32, Math.PI * 0.47],
-    leftAdsOffset: [0.0, -0.008, 0.002],
-    leftSprintOffset: [0.006, -0.012, 0.014],
-    leftSprintEuler: [0.3, -0.38, Math.PI * 0.42],
-    rightSprintOffset: [0.0, -0.006, 0.006],
-    rightSprintEuler: [0.3, 0.14, -Math.PI * 0.41],
-    rightIndexRestCurl: 0.25,
-    rightIndexFireCurl: 0.96,
-    rightGripCurl: 1.14,
-    rightThumbCurl: 0.68,
-    leftIndexCurl: 0.84,
-    leftGripCurl: 1.06,
-    leftThumbCurl: 0.72,
-    magHoldEuler: [0.16, -0.34, Math.PI * 0.56],
-    rackHoldEuler: [0.12, -0.28, Math.PI * 0.52],
-    elbowPoleBias: [0.56, -0.82, 0.15],
-  },
+const CARBINE_GRIP_PROFILE: WeaponGripProfile = {
+  rightPosOffset: [0.002, -0.004, 0.004],
+  rightEuler: [0.24, 0.08, -Math.PI * 0.46],
+  rightAdsEuler: [0.22, 0.05, -Math.PI * 0.47],
+  rightAdsOffset: [0.004, -0.006, 0.008],
+  leftPosOffset: [0.0, -0.004, 0.002],
+  leftEuler: [0.09, -0.28, Math.PI * 0.68],
+  leftAdsEuler: [0.08, -0.26, Math.PI * 0.7],
+  leftAdsOffset: [-0.004, -0.005, 0.0],
+  leftSprintOffset: [0.01, -0.012, 0.018],
+  leftSprintEuler: [0.16, -0.34, Math.PI * 0.62],
+  rightSprintOffset: [0.0, -0.006, 0.008],
+  rightSprintEuler: [0.28, 0.14, -Math.PI * 0.42],
+  rightIndexRestCurl: 0.22,
+  rightIndexFireCurl: 0.92,
+  rightGripCurl: 1.12,
+  rightThumbCurl: 0.64,
+  leftIndexCurl: 0.92,
+  leftGripCurl: 1.05,
+  leftThumbCurl: 0.56,
+  magHoldEuler: [0.18, -0.25, Math.PI * 0.56],
+  rackHoldEuler: [0.04, -0.22, Math.PI * 0.62],
+  elbowPoleBias: [0.62, -0.78, 0.12],
 };
+
+const SHOTGUN_GRIP_PROFILE: WeaponGripProfile = {
+  rightPosOffset: [0.002, -0.005, 0.005],
+  rightEuler: [0.26, 0.07, -Math.PI * 0.46],
+  rightAdsEuler: [0.24, 0.05, -Math.PI * 0.47],
+  rightAdsOffset: [0.004, -0.006, 0.006],
+  leftPosOffset: [-0.002, -0.006, 0.0],
+  leftEuler: [0.06, -0.22, Math.PI * 0.73],
+  leftAdsEuler: [0.05, -0.2, Math.PI * 0.75],
+  leftAdsOffset: [-0.002, -0.008, 0.0],
+  leftSprintOffset: [0.008, -0.01, 0.015],
+  leftSprintEuler: [0.12, -0.28, Math.PI * 0.68],
+  rightSprintOffset: [0.0, -0.006, 0.006],
+  rightSprintEuler: [0.28, 0.12, -Math.PI * 0.43],
+  rightIndexRestCurl: 0.24,
+  rightIndexFireCurl: 0.95,
+  rightGripCurl: 1.15,
+  rightThumbCurl: 0.66,
+  leftIndexCurl: 0.88,
+  leftGripCurl: 1.02,
+  leftThumbCurl: 0.54,
+  magHoldEuler: [0.22, -0.15, Math.PI * 0.88],
+  rackHoldEuler: [0.08, -0.22, Math.PI * 0.72],
+  elbowPoleBias: [0.64, -0.76, 0.14],
+};
+
+const PRECISION_RIFLE_GRIP_PROFILE: WeaponGripProfile = {
+  rightPosOffset: [0.003, -0.004, 0.004],
+  rightEuler: [0.24, 0.08, -Math.PI * 0.46],
+  rightAdsEuler: [0.22, 0.06, -Math.PI * 0.47],
+  rightAdsOffset: [0.005, -0.006, 0.008],
+  leftPosOffset: [-0.002, -0.005, 0.002],
+  leftEuler: [0.08, -0.27, Math.PI * 0.69],
+  leftAdsEuler: [0.07, -0.24, Math.PI * 0.71],
+  leftAdsOffset: [-0.004, -0.007, 0.0],
+  leftSprintOffset: [0.012, -0.012, 0.02],
+  leftSprintEuler: [0.15, -0.32, Math.PI * 0.63],
+  rightSprintOffset: [0.0, -0.006, 0.008],
+  rightSprintEuler: [0.27, 0.14, -Math.PI * 0.42],
+  rightIndexRestCurl: 0.2,
+  rightIndexFireCurl: 0.94,
+  rightGripCurl: 1.12,
+  rightThumbCurl: 0.62,
+  leftIndexCurl: 0.9,
+  leftGripCurl: 1.04,
+  leftThumbCurl: 0.56,
+  magHoldEuler: [0.2, -0.24, Math.PI * 0.55],
+  rackHoldEuler: [0.05, -0.24, Math.PI * 0.61],
+  elbowPoleBias: [0.65, -0.75, 0.1],
+};
+
+const SMG_GRIP_PROFILE: WeaponGripProfile = {
+  rightPosOffset: [0.001, -0.004, 0.003],
+  rightEuler: [0.25, 0.08, -Math.PI * 0.46],
+  rightAdsEuler: [0.23, 0.06, -Math.PI * 0.47],
+  rightAdsOffset: [0.003, -0.006, 0.006],
+  leftPosOffset: [0.0, -0.004, 0.0],
+  leftEuler: [0.09, -0.29, Math.PI * 0.66],
+  leftAdsEuler: [0.08, -0.26, Math.PI * 0.69],
+  leftAdsOffset: [-0.003, -0.006, 0.0],
+  leftSprintOffset: [0.008, -0.01, 0.014],
+  leftSprintEuler: [0.14, -0.34, Math.PI * 0.6],
+  rightSprintOffset: [0.0, -0.005, 0.006],
+  rightSprintEuler: [0.28, 0.14, -Math.PI * 0.42],
+  rightIndexRestCurl: 0.22,
+  rightIndexFireCurl: 0.9,
+  rightGripCurl: 1.1,
+  rightThumbCurl: 0.62,
+  leftIndexCurl: 0.96,
+  leftGripCurl: 1.08,
+  leftThumbCurl: 0.58,
+  magHoldEuler: [0.24, -0.22, Math.PI * 0.54],
+  rackHoldEuler: [0.04, -0.26, Math.PI * 0.64],
+  elbowPoleBias: [0.58, -0.8, 0.14],
+};
+
+const SIDEARM_GRIP_PROFILE: WeaponGripProfile = {
+  rightPosOffset: [0.002, -0.005, 0.003],
+  rightEuler: [0.26, 0.08, -Math.PI * 0.45],
+  rightAdsEuler: [0.24, 0.06, -Math.PI * 0.46],
+  rightAdsOffset: [0.004, -0.007, 0.005],
+  leftPosOffset: [0.002, -0.006, 0.002],
+  leftEuler: [0.28, -0.34, Math.PI * 0.45],
+  leftAdsEuler: [0.27, -0.32, Math.PI * 0.47],
+  leftAdsOffset: [0.0, -0.008, 0.002],
+  leftSprintOffset: [0.006, -0.012, 0.014],
+  leftSprintEuler: [0.3, -0.38, Math.PI * 0.42],
+  rightSprintOffset: [0.0, -0.006, 0.006],
+  rightSprintEuler: [0.3, 0.14, -Math.PI * 0.41],
+  rightIndexRestCurl: 0.25,
+  rightIndexFireCurl: 0.96,
+  rightGripCurl: 1.14,
+  rightThumbCurl: 0.68,
+  leftIndexCurl: 0.84,
+  leftGripCurl: 1.06,
+  leftThumbCurl: 0.72,
+  magHoldEuler: [0.16, -0.34, Math.PI * 0.56],
+  rackHoldEuler: [0.12, -0.28, Math.PI * 0.52],
+  elbowPoleBias: [0.56, -0.82, 0.15],
+};
+
+const ARCHETYPE_GRIP_PROFILES: Record<WeaponArchetype, WeaponGripProfile> = {
+  carbine: CARBINE_GRIP_PROFILE,
+  ak: CARBINE_GRIP_PROFILE,
+  bullpup: CARBINE_GRIP_PROFILE,
+  smg: SMG_GRIP_PROFILE,
+  p90: SMG_GRIP_PROFILE,
+  pump_shotgun: SHOTGUN_GRIP_PROFILE,
+  mag_shotgun: CARBINE_GRIP_PROFILE,
+  double_barrel: SHOTGUN_GRIP_PROFILE,
+  dmr: PRECISION_RIFLE_GRIP_PROFILE,
+  sniper: PRECISION_RIFLE_GRIP_PROFILE,
+  lmg: PRECISION_RIFLE_GRIP_PROFILE,
+  minigun: PRECISION_RIFLE_GRIP_PROFILE,
+  railgun: PRECISION_RIFLE_GRIP_PROFILE,
+  pistol: SIDEARM_GRIP_PROFILE,
+  revolver: SIDEARM_GRIP_PROFILE,
+  launcher: PRECISION_RIFLE_GRIP_PROFILE,
+};
+
+function getGripProfile(weaponId: WeaponId): WeaponGripProfile {
+  return ARCHETYPE_GRIP_PROFILES[getWeaponArchetype(weaponId)] ?? CARBINE_GRIP_PROFILE;
+}
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -2142,7 +2168,8 @@ class TaCZChoreographyEngine {
   ): {
     propKind: 'carbineMag' | 'smgMag' | 'railgunCell' | 'shell' | 'speedloader' | 'none';
   } {
-    if (weaponId === 'shotgun') {
+    const arch = getWeaponArchetype(weaponId);
+    if (arch === 'pump_shotgun' || arch === 'double_barrel') {
       const showShell = this.evaluateShotgunReload(
         t,
         isEmpty,
@@ -2154,7 +2181,7 @@ class TaCZChoreographyEngine {
       return { propKind: showShell ? 'shell' : 'none' };
     }
 
-    if (weaponId === 'revolver') {
+    if (arch === 'revolver') {
       const showLoader = this.sampleKeyframeTrack(
         REVOLVER_RELOAD_KEYS,
         t,
@@ -2167,7 +2194,7 @@ class TaCZChoreographyEngine {
       return { propKind: showLoader ? 'speedloader' : 'none' };
     }
 
-    if (weaponId === 'smg') {
+    if (arch === 'smg' || arch === 'p90' || arch === 'pistol') {
       const keys = isEmpty ? SMG_EMPTY_RELOAD_KEYS : SMG_TACTICAL_RELOAD_KEYS;
       const showMag = this.sampleKeyframeTrack(
         keys,
@@ -2181,7 +2208,7 @@ class TaCZChoreographyEngine {
       return { propKind: showMag ? 'smgMag' : 'none' };
     }
 
-    if (weaponId === 'railgun') {
+    if (arch === 'railgun') {
       const keys = isEmpty ? RAILGUN_EMPTY_RELOAD_KEYS : RAILGUN_TACTICAL_RELOAD_KEYS;
       const showCell = this.sampleKeyframeTrack(
         keys,
@@ -2298,11 +2325,15 @@ class TaCZChoreographyEngine {
     outAnchorPos: THREE.Vector3,
     outPose: HandTargetPose,
   ): void {
-    const profile = WEAPON_GRIP_PROFILES[weaponId];
+    const profile = getGripProfile(weaponId);
+    const arch = getWeaponArchetype(weaponId);
     outPose.blendRate = 20;
 
     if (
-      (weaponId === 'carbine' || weaponId === 'smg' || weaponId === 'railgun') &&
+      arch !== 'revolver' &&
+      arch !== 'pump_shotgun' &&
+      arch !== 'double_barrel' &&
+      arch !== 'launcher' &&
       t > 0.44 &&
       t < 0.72
     ) {
@@ -2546,7 +2577,7 @@ class RightHandChoreographyEvaluator {
     recoilImpulse: number,
     outPose: HandTargetPose,
   ): void {
-    const profile = WEAPON_GRIP_PROFILES[weaponId];
+    const profile = getGripProfile(weaponId);
     const ads = clamp01(state.adsBlend ?? 0);
     const sprint = clamp01(state.sprintBlend ?? 0);
     const slide = clamp01(state.slideBlend ?? 0);
@@ -2637,7 +2668,8 @@ class RightHandChoreographyEvaluator {
       const t = clamp01(state.reloadProgress);
       const isEmpty = state.isEmptyReload ?? true;
 
-      if (weaponId === 'revolver') {
+      const arch = getWeaponArchetype(weaponId);
+      if (arch === 'revolver') {
         // Thumb presses cylinder release latch -> wrist rotates smoothly -> snaps to flick shut
         const latchPress = pulseWindow(t, 0.04, 0.20);
         const ejectTip = pulseWindow(t, 0.18, 0.36);
@@ -2645,7 +2677,7 @@ class RightHandChoreographyEvaluator {
         outPose.thumbCurl += latchPress * 0.42;
         outPose.wristPitch += ejectTip * 0.14 - flickSnap * 0.12;
         outPose.wristRoll += latchPress * 0.08 - flickSnap * 0.22;
-      } else if (weaponId === 'shotgun') {
+      } else if (arch === 'pump_shotgun' || arch === 'double_barrel') {
         // Right hand braces stock firmly during sideways loading & dips on pump rack
         const gateRoll = trapezoidWindow(t, 0.04, 0.16, isEmpty ? 0.68 : 0.82, 0.94);
         const rackDip = isEmpty ? pulseWindow(t, 0.70, 0.90) : 0;
@@ -2699,7 +2731,7 @@ class LeftHandLocomotionEvaluator {
     leftGripBase: THREE.Vector3,
     outPose: HandTargetPose,
   ): void {
-    const profile = WEAPON_GRIP_PROFILES[weaponId];
+    const profile = getGripProfile(weaponId);
     const ads = clamp01(state.adsBlend ?? 0);
     const sprint = clamp01(state.sprintBlend ?? 0);
     const slide = clamp01(state.slideBlend ?? 0);
@@ -2957,7 +2989,8 @@ class ReloadBeatEventEngine {
       const curr = clamp01(state.reloadProgress);
       const isEmpty = state.isEmptyReload ?? true;
 
-      if (weaponId === 'shotgun') {
+      const arch = getWeaponArchetype(weaponId);
+      if (arch === 'pump_shotgun' || arch === 'double_barrel') {
         // Trigger crisp punch impulse on each of the 3 shell insertions
         const loopEnd = isEmpty ? 0.70 : 0.86;
         const hits = [
@@ -2975,7 +3008,7 @@ class ReloadBeatEventEngine {
           leftSlapSpring.impulse(1.45);
           rightRecoilSpring.impulse(0.85);
         }
-      } else if (weaponId === 'revolver') {
+      } else if (arch === 'revolver') {
         // Latch pop, ejector tap, speedloader seat, cylinder wrist flick
         if (prev < 0.14 && curr >= 0.14) {
           rightRecoilSpring.impulse(0.55);
@@ -3260,7 +3293,9 @@ class HandPropOrientationSequencer {
     const t = clamp01(state.reloadProgress);
     const isEmpty = state.isEmptyReload ?? true;
 
-    if (state.isReloading && weaponId === 'revolver') {
+    const arch = getWeaponArchetype(weaponId);
+
+    if (state.isReloading && arch === 'revolver') {
       // Twist speedloader 60 degrees cleanly as cartridges drop into chambers
       const twistPhase = t >= 0.56 && t <= 0.72 ? smooth01((t - 0.56) / 0.16) : 0;
       this.speedloaderTwist = THREE.MathUtils.damp(
@@ -3275,7 +3310,7 @@ class HandPropOrientationSequencer {
       props.speedloaderProp.rotation.set(0, 0, 0);
     }
 
-    if (state.isReloading && weaponId === 'shotgun') {
+    if (state.isReloading && (arch === 'pump_shotgun' || arch === 'double_barrel')) {
       const loopEnd = isEmpty ? 0.70 : 0.86;
       const cycle = t >= 0.14 && t < loopEnd ? ((t - 0.14) / (loopEnd - 0.14)) * 3.0 : 0;
       const localT = cycle % 1.0;
@@ -3285,7 +3320,12 @@ class HandPropOrientationSequencer {
       props.shotgunShellProp.rotation.set(Math.PI / 2, 0, 0);
     }
 
-    if (state.isReloading && (weaponId === 'carbine' || weaponId === 'smg' || weaponId === 'railgun')) {
+    if (
+      state.isReloading &&
+      arch !== 'pump_shotgun' &&
+      arch !== 'revolver' &&
+      arch !== 'double_barrel'
+    ) {
       const cant = pulseWindow(t, 0.36, 0.72) * 0.18;
       props.carbineMagProp.rotation.set(0.18 + cant, 0, Math.PI / 2);
       props.smgMagProp.rotation.set(0.24 + cant, 0, Math.PI / 2);
@@ -3972,7 +4012,7 @@ export class ViewmodelHandsRig {
       rightImpulse,
     );
 
-    const poleBias = WEAPON_GRIP_PROFILES[weaponId].elbowPoleBias;
+    const poleBias = getGripProfile(weaponId).elbowPoleBias;
 
     // Solve 2-bone analytical IK for both block arms
     this._eul.set(

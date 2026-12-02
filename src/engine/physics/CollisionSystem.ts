@@ -17,6 +17,8 @@ export class CollisionSystem {
   private ramps: RampDef[];
   private halfWidth: number;
   private halfDepth: number;
+  private playableHalfWidth: number;
+  private playableHalfDepth: number;
   private floorMaterial: ColliderMaterialType;
   private terrainHeightFn?: (x: number, z: number) => number;
 
@@ -32,11 +34,16 @@ export class CollisionSystem {
   constructor(
     sector: SectorDefinition,
     terrainHeightFn?: (x: number, z: number) => number,
+    playableHalfOverride?: number,
   ) {
     this.boxes = sector.colliders;
     this.ramps = sector.ramps;
     this.halfWidth = sector.arenaWidth / 2 - 0.5;
     this.halfDepth = sector.arenaDepth / 2 - 0.5;
+    const defaultPlayable =
+      terrainHeightFn && this.halfWidth >= 450 ? 370 : this.halfWidth;
+    this.playableHalfWidth = playableHalfOverride ?? defaultPlayable;
+    this.playableHalfDepth = playableHalfOverride ?? defaultPlayable;
     this.terrainHeightFn = terrainHeightFn;
     this.floorMaterial =
       sector.id === 'cryo'
@@ -136,6 +143,18 @@ export class CollisionSystem {
       }
     }
 
+    for (let i = 0; i < this.dynamicBoxes.length; i++) {
+      const b = this.dynamicBoxes[i];
+      if (!b.walkableTop) continue;
+      const topY = b.y + b.height;
+      if (topY > currentFootY + stepUpTolerance) continue;
+      const halfW = b.width * 0.5 + 0.18;
+      const halfD = b.depth * 0.5 + 0.18;
+      if (x >= b.x - halfW && x <= b.x + halfW && z >= b.z - halfD && z <= b.z + halfD) {
+        if (topY > highest) highest = topY;
+      }
+    }
+
     for (let i = 0; i < this.ramps.length; i++) {
       const r = this.ramps[i];
       const rampH = this.sampleRampHeight(r, x, z);
@@ -177,6 +196,10 @@ export class CollisionSystem {
       }
     } else {
       for (let i = 0; i < this.boxes.length; i++) checkBox(this.boxes[i]);
+    }
+
+    for (let i = 0; i < this.dynamicBoxes.length; i++) {
+      checkBox(this.dynamicBoxes[i]);
     }
 
     for (let i = 0; i < this.ramps.length; i++) {
@@ -278,8 +301,10 @@ export class CollisionSystem {
       pos.x = 0;
       pos.z = 0;
     }
-    pos.x = Math.max(-this.halfWidth + radius, Math.min(this.halfWidth - radius, pos.x));
-    pos.z = Math.max(-this.halfDepth + radius, Math.min(this.halfDepth - radius, pos.z));
+    const maxW = this.playableHalfWidth - radius;
+    const maxD = this.playableHalfDepth - radius;
+    pos.x = Math.max(-maxW, Math.min(maxW, pos.x));
+    pos.z = Math.max(-maxD, Math.min(maxD, pos.z));
 
     const footY = pos.y;
     const headY = pos.y + height;
@@ -312,6 +337,56 @@ export class CollisionSystem {
 
       for (let i = 0; i < this.dynamicBoxes.length; i++) {
         this.resolveBoxPush(this.dynamicBoxes[i], pos, radius, footY, headY, stepUpHeight);
+      }
+    }
+
+    // Zero-clip mountain / cliff collision when heightfield terrain is active
+    if (this.terrainHeightFn) {
+      const probeRadius = radius + 0.14;
+      for (let pass = 0; pass < 3; pass++) {
+        // 1. Steep-slope downhill repulsion (works both grounded and airborne below cliff crest)
+        const probeDist = radius + 0.35;
+        const hCenter = this.terrainHeightFn(pos.x, pos.z);
+        const hPx = this.terrainHeightFn(pos.x + probeDist, pos.z);
+        const hNx = this.terrainHeightFn(pos.x - probeDist, pos.z);
+        const hPz = this.terrainHeightFn(pos.x, pos.z + probeDist);
+        const hNz = this.terrainHeightFn(pos.x, pos.z - probeDist);
+        const dhdx = (hPx - hNx) / (2 * probeDist);
+        const dhdz = (hPz - hNz) / (2 * probeDist);
+        const slope = Math.hypot(dhdx, dhdz);
+
+        if (slope > 0.78 && pos.y <= hCenter + 2.2) {
+          const pushLen = Math.min(0.9, (slope - 0.78) * 0.58 + 0.06);
+          pos.x -= (dhdx / slope) * pushLen;
+          pos.z -= (dhdz / slope) * pushLen;
+        }
+
+        // 2. Radial terrain wall check: prevents walking or jumping sideways into rising terrain faces
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2;
+          const nx = Math.cos(ang);
+          const nz = Math.sin(ang);
+          const px = pos.x + nx * probeRadius;
+          const pz = pos.z + nz * probeRadius;
+          const probeH = this.terrainHeightFn(px, pz);
+          if (probeH > pos.y + stepUpHeight) {
+            const localSlope = (probeH - hCenter) / probeRadius;
+            if (localSlope > 0.72) {
+              const pushBack = Math.min(0.32, (probeH - (pos.y + stepUpHeight)) * 0.45 + 0.04);
+              pos.x -= nx * pushBack;
+              pos.z -= nz * pushBack;
+            }
+          }
+        }
+
+        pos.x = Math.max(-maxW, Math.min(maxW, pos.x));
+        pos.z = Math.max(-maxD, Math.min(maxD, pos.z));
+      }
+
+      // Unconditional floor clamp: never allow entity feet below terrain triangles (even mid-air)
+      const finalGround = this.terrainHeightFn(pos.x, pos.z);
+      if (pos.y < finalGround) {
+        pos.y = finalGround;
       }
     }
   }
@@ -400,41 +475,46 @@ export class CollisionSystem {
     let hitFound = false;
 
     if (this.terrainHeightFn) {
-      // Fast floor check when angled downward or marching terrain ridges
-      const step = 4.0;
-      const maxRay = Math.min(maxDistance, 200);
+      // Long-range terrain ray march (up to 980m for 20v20 mountain & ridge sniping)
+      const step = 1.8;
+      const maxRay = Math.min(maxDistance, 980);
       let prevT = 0;
-      if (direction.y < 0.08 || origin.y < 14) {
-        for (let t = step; t <= maxRay; t += step) {
-          const px = origin.x + direction.x * t;
-          const py = origin.y + direction.y * t;
-          const pz = origin.z + direction.z * t;
-          if (py > 45 && direction.y >= 0) break;
-          const th = this.terrainHeightFn(px, pz);
-          if (py <= th) {
-            let lo = prevT;
-            let hi = t;
-            for (let it = 0; it < 3; it++) {
-              const mid = (lo + hi) * 0.5;
-              const mx = origin.x + direction.x * mid;
-              const my = origin.y + direction.y * mid;
-              const mz = origin.z + direction.z * mid;
-              if (my <= this.terrainHeightFn(mx, mz)) hi = mid;
-              else lo = mid;
-            }
-            if (hi < bestDist) {
-              bestDist = hi;
-              bestNormalX = 0;
-              bestNormalY = 1;
-              bestNormalZ = 0;
-              bestId = 'terrain';
-              bestMaterial = this.floorMaterial;
-              hitFound = true;
-            }
-            break;
+      for (let t = step; t <= maxRay; t += step) {
+        const px = origin.x + direction.x * t;
+        const py = origin.y + direction.y * t;
+        const pz = origin.z + direction.z * t;
+        if (py > 85 && direction.y > 0.02) break;
+        const th = this.terrainHeightFn(px, pz);
+        if (py <= th) {
+          let lo = prevT;
+          let hi = t;
+          for (let it = 0; it < 6; it++) {
+            const mid = (lo + hi) * 0.5;
+            const mx = origin.x + direction.x * mid;
+            const my = origin.y + direction.y * mid;
+            const mz = origin.z + direction.z * mid;
+            if (my <= this.terrainHeightFn(mx, mz)) hi = mid;
+            else lo = mid;
           }
-          prevT = t;
+          if (hi < bestDist) {
+            const hx = origin.x + direction.x * hi;
+            const hz = origin.z + direction.z * hi;
+            const dhdx =
+              (this.terrainHeightFn(hx + 0.6, hz) - this.terrainHeightFn(hx - 0.6, hz)) / 1.2;
+            const dhdz =
+              (this.terrainHeightFn(hx, hz + 0.6) - this.terrainHeightFn(hx, hz - 0.6)) / 1.2;
+            const nLen = Math.hypot(dhdx, 1, dhdz) || 1;
+            bestDist = hi;
+            bestNormalX = -dhdx / nLen;
+            bestNormalY = 1 / nLen;
+            bestNormalZ = -dhdz / nLen;
+            bestId = 'terrain';
+            bestMaterial = this.floorMaterial;
+            hitFound = true;
+          }
+          break;
         }
+        prevT = t;
       }
     } else if (direction.y < -0.0001 && origin.y > 0) {
       const tFloor = -origin.y / direction.y;

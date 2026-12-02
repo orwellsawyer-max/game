@@ -1,4 +1,9 @@
-import { RivalPersonaDef, RivalPersonaId } from '../types';
+import {
+  DuelDifficultyConfig,
+  DuelDifficultyId,
+  RivalPersonaDef,
+  RivalPersonaId,
+} from '../types';
 
 export const RIVAL_PERSONAS: Record<RivalPersonaId, RivalPersonaDef> = {
   kraken: {
@@ -6,7 +11,7 @@ export const RIVAL_PERSONAS: Record<RivalPersonaId, RivalPersonaDef> = {
     callsign: 'KRAKEN-09',
     title: 'Kinetic Vanguard Duelist',
     description:
-      'Aggressive mid-range duelist who chains dashes between cover, pressures angles with the MK-IV Carbine, and swaps to the Enforcer Shotgun up close.',
+      'Aggressive mid-range duelist who chains dashes and kinetic slides between cover, pressures angles with the AR-40 Carbine, and swaps to the SG-12 Shotgun up close.',
     preferredWeapons: ['carbine', 'shotgun', 'revolver'],
     agilityMult: 1.08,
     accuracyMult: 1.0,
@@ -20,7 +25,7 @@ export const RIVAL_PERSONAS: Record<RivalPersonaId, RivalPersonaDef> = {
     callsign: 'VALKYRIE-X',
     title: 'Apex Railgun Marksman',
     description:
-      'High-ground specialist who takes jump-pads for elevated sightlines, snaps Railgun shots from range, and punishes predictable peeks.',
+      'High-ground specialist who takes jump-pads for elevated sightlines, snaps Railgun shots from range, and banks EMP grenades to break shields.',
     preferredWeapons: ['railgun', 'revolver', 'carbine'],
     agilityMult: 1.15,
     accuracyMult: 1.18,
@@ -34,7 +39,7 @@ export const RIVAL_PERSONAS: Record<RivalPersonaId, RivalPersonaDef> = {
     callsign: 'REAPER-7',
     title: 'Close-Quarters Breacher',
     description:
-      'Relentless rush operative wielding the Vector SMG and SG-12 Shotgun, using slide-dashes and flank routes to collapse distance fast.',
+      'Relentless rush operative wielding the Vector SMG and SG-12 Shotgun, chaining slide-hops, Thermite zoning, and dashes to collapse distance fast.',
     preferredWeapons: ['smg', 'shotgun', 'revolver'],
     agilityMult: 1.24,
     accuracyMult: 0.96,
@@ -46,3 +51,109 @@ export const RIVAL_PERSONAS: Record<RivalPersonaId, RivalPersonaDef> = {
 };
 
 export const RIVAL_PERSONA_ORDER: RivalPersonaId[] = ['kraken', 'valkyrie', 'reaper'];
+
+export const DUEL_DIFFICULTIES: Record<DuelDifficultyId, DuelDifficultyConfig> = {
+  recruit: {
+    id: 'recruit',
+    label: '1 · Recruit',
+    tagline: 'Light Duel Protocol',
+    description:
+      'Relaxed aim tracking, longer cooldowns, and occasional slides or grenades while you learn rival timing.',
+    hpMultiplier: 0.78,
+    damageMultiplier: 0.65,
+    speedMultiplier: 0.88,
+    accuracyMultiplier: 0.68,
+    reactionSec: 0.42,
+    slideFrequency: 0.25,
+    dashFrequency: 0.3,
+    grenadeCooldownSec: 16,
+    weaponSwitchSkill: 0.35,
+    scoreMultiplier: 0.85,
+    creditMultiplier: 0.85,
+    accentHex: '#22C55E',
+  },
+  operative: {
+    id: 'operative',
+    label: '2 · Operative',
+    tagline: 'Standard Arena Sparring',
+    description:
+      'Balanced duelist pacing with responsive dashes, range-based weapon swaps, and periodic frag throws.',
+    hpMultiplier: 0.95,
+    damageMultiplier: 0.85,
+    speedMultiplier: 0.98,
+    accuracyMultiplier: 0.86,
+    reactionSec: 0.28,
+    slideFrequency: 0.5,
+    dashFrequency: 0.55,
+    grenadeCooldownSec: 12,
+    weaponSwitchSkill: 0.6,
+    scoreMultiplier: 1.0,
+    creditMultiplier: 1.0,
+    accentHex: '#06B6D4',
+  },
+  veteran: {
+    id: 'veteran',
+    label: '3 · Veteran',
+    tagline: 'Ranked Skirmish Calibration',
+    description:
+      'Tactical rival AI that chains slides into shotgun pushes, contests jump-pads, and uses EMP/Frag ordnance.',
+    hpMultiplier: 1.12,
+    damageMultiplier: 1.05,
+    speedMultiplier: 1.08,
+    accuracyMultiplier: 1.04,
+    reactionSec: 0.18,
+    slideFrequency: 0.75,
+    dashFrequency: 0.78,
+    grenadeCooldownSec: 9.2,
+    weaponSwitchSkill: 0.82,
+    scoreMultiplier: 1.35,
+    creditMultiplier: 1.35,
+    accentHex: '#F59E0B',
+  },
+  ace: {
+    id: 'ace',
+    label: '4 · Ace',
+    tagline: 'High-Tempo Combat AI',
+    description:
+      'Fast movement boosts, reactive evade dashes, smart thermite/EMP throws, and ruthless close/long weapon swaps.',
+    hpMultiplier: 1.28,
+    damageMultiplier: 1.22,
+    speedMultiplier: 1.16,
+    accuracyMultiplier: 1.22,
+    reactionSec: 0.12,
+    slideFrequency: 0.95,
+    dashFrequency: 0.96,
+    grenadeCooldownSec: 7.4,
+    weaponSwitchSkill: 0.95,
+    scoreMultiplier: 1.65,
+    creditMultiplier: 1.65,
+    accentHex: '#A855F7',
+  },
+  apex: {
+    id: 'apex',
+    label: '5 · Apex',
+    tagline: 'Full Player-Parity Master',
+    description:
+      'Maximum lethality rival AI matching full player mobility: relentless slide-hops, boost flanks, grenade zoning, and lethal accuracy.',
+    hpMultiplier: 1.48,
+    damageMultiplier: 1.42,
+    speedMultiplier: 1.24,
+    accuracyMultiplier: 1.38,
+    reactionSec: 0.06,
+    slideFrequency: 1.15,
+    dashFrequency: 1.18,
+    grenadeCooldownSec: 6.0,
+    weaponSwitchSkill: 1.0,
+    scoreMultiplier: 2.1,
+    creditMultiplier: 2.1,
+    accentHex: '#FF3B5C',
+  },
+};
+
+export const DUEL_DIFFICULTY_ORDER: DuelDifficultyId[] = [
+  'recruit',
+  'operative',
+  'veteran',
+  'ace',
+  'apex',
+];

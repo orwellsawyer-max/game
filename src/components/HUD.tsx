@@ -3,24 +3,27 @@ import {
   ArrowRight,
   Bomb,
   Coins,
-  Compass,
   Crosshair,
   Flame,
-  Fuel,
   Gauge,
   Heart,
-  Lock,
-  MapPin,
-  Radio,
   Shield,
-  SkipForward,
-  Star,
+  ShoppingBag,
   Wind,
   Zap,
 } from 'lucide-react';
-import { GRENADES, WEAPON_ORDER, WEAPONS } from '../engine/data/weapons';
+import {
+  GRENADES,
+  WAR20_SUPPORT_CALLINS,
+  WEAPONS,
+} from '../engine/data/weapons';
 import { formatKeyCode } from '../engine/storage';
-import { GameSettings, HudSnapshot, WeaponId } from '../engine/types';
+import {
+  GameSettings,
+  HudSnapshot,
+  KeybindAction,
+  War20SupportId,
+} from '../engine/types';
 import { WeaponIcon } from './WeaponIcon';
 
 interface HUDProps {
@@ -28,10 +31,10 @@ interface HUDProps {
   settings: GameSettings;
   crosshairRef?: React.RefObject<HTMLDivElement | null>;
   onRequestPointerLock: () => void;
-  onSelectWeapon: (id: WeaponId) => void;
+  onSelectHotbarSlot: (slotIndex: number) => void;
   onSelectGrenade: () => void;
-  onSkipCutscene?: () => void;
-  onOpenWorldMap?: () => void;
+  onOpenWar20Shop?: () => void;
+  onBuyWar20Support?: (kind: War20SupportId, price: number) => void;
 }
 
 export const HUD: React.FC<HUDProps> = ({
@@ -39,10 +42,10 @@ export const HUD: React.FC<HUDProps> = ({
   settings,
   crosshairRef,
   onRequestPointerLock,
-  onSelectWeapon,
+  onSelectHotbarSlot,
   onSelectGrenade,
-  onSkipCutscene,
-  onOpenWorldMap,
+  onOpenWar20Shop,
+  onBuyWar20Support,
 }) => {
   const activeWeapon = WEAPONS[hud.activeWeaponId];
   const activeRuntime =
@@ -54,78 +57,20 @@ export const HUD: React.FC<HUDProps> = ({
   const lowAmmo =
     activeRuntime &&
     activeRuntime.magAmmo <= Math.max(2, Math.ceil(activeWeapon.handling.magazineSize * 0.2));
-  const isScoped = hud.activeWeaponId === 'railgun' && hud.isAds;
+  const scopeMode = hud.isAds ? hud.activeScopeMode : 'none';
+  const isScoped = scopeMode !== 'none';
+  const isAcogScope = scopeMode === 'acog';
+  const isSniperScope = scopeMode === 'sniper';
+  const isThermalScope = scopeMode === 'thermal';
   const kb = settings.keybinds;
+  const holdingKnife = hud.mode !== 'war20' && hud.activeHotbarKind === 'knife';
+  const holdingGrenade = hud.mode !== 'war20' && hud.activeHotbarKind === 'grenade';
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
-
-  // Cinematic In-Engine 3D Cutscene Overlay
-  if (hud.cutscene) {
-    const dlg = hud.cutscene.dialogue;
-    return (
-      <div className="fixed inset-0 z-20 pointer-events-none select-none flex flex-col justify-between">
-        {/* Top Letterbox Bar */}
-        <div className="h-20 bg-[#070A0F] border-b border-[#232D42] px-8 flex items-center justify-between">
-          <div>
-            <div className="font-mono-tabular text-[11px] font-bold text-[#F59E0B] tracking-widest">
-              IN-ENGINE TACTICAL FEED · {hud.cutscene.locationLabel.toUpperCase()}
-            </div>
-            <h2 className="font-display text-xl font-extrabold text-white tracking-wide">
-              {hud.cutscene.title}
-            </h2>
-          </div>
-
-          <button
-            type="button"
-            onClick={onSkipCutscene}
-            className="pointer-events-auto rivals-btn px-4 py-2 rounded-lg bg-[#171E2E] hover:bg-[#232D42] border border-[#2E3C56] text-xs font-display font-bold text-slate-200 flex items-center gap-2 cursor-pointer"
-          >
-            <SkipForward className="w-3.5 h-3.5 text-[#00D2FF]" />
-            SKIP CUTSCENE (SPACE)
-          </button>
-        </div>
-
-        {/* Bottom Letterbox Bar + Radio Subtitles */}
-        <div className="min-h-28 bg-[#070A0F] border-t border-[#232D42] px-8 py-4 flex flex-col items-center justify-center gap-3">
-          {dlg ? (
-            <div className="max-w-3xl w-full flex items-center gap-4 px-5 py-3 rounded-xl bg-[#111726] border-2" style={{ borderColor: dlg.accentColor }}>
-              <div className="w-11 h-11 rounded-lg bg-[#171E2E] border border-[#2E3C56] flex items-center justify-center shrink-0">
-                <Radio className="w-5 h-5" style={{ color: dlg.accentColor }} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-xs font-extrabold tracking-wide" style={{ color: dlg.accentColor }}>
-                    {dlg.callsign}
-                  </span>
-                  <span className="font-mono-tabular text-[10px] text-slate-400">
-                    {dlg.role}
-                  </span>
-                </div>
-                <p className="text-sm text-white font-medium mt-0.5 leading-snug">
-                  {dlg.text}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="text-xs font-mono-tabular text-slate-400 tracking-wider">
-              ESTABLISHING TACTICAL UPLINK...
-            </div>
-          )}
-
-          <div className="w-64 h-1 rounded bg-[#141A29] overflow-hidden">
-            <div
-              className="h-full bg-[#F59E0B] transition-all duration-100"
-              style={{ width: `${Math.round(hud.cutscene.progress * 100)}%` }}
-            />
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
@@ -151,33 +96,127 @@ export const HUD: React.FC<HUDProps> = ({
         />
       )}
 
-      {/* Railgun Scope Overlay */}
+      {/* Attachment & Weapon Magnified Scope Overlays */}
       {isScoped && (
         <div className="absolute inset-0 flex items-center justify-center">
+          {isThermalScope && (
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(circle at center, rgba(6, 182, 212, 0.14) 0%, rgba(15, 23, 42, 0.35) 55%, rgba(4, 7, 12, 0.96) 100%)',
+              }}
+            />
+          )}
           <div
             className="w-full h-full"
             style={{
-              background:
-                'radial-gradient(circle at center, transparent min(208px, 35.5vmin), rgba(9, 12, 18, 0.96) min(214px, 36.5vmin))',
+              background: isThermalScope
+                ? 'radial-gradient(circle at center, transparent min(232px, 39vmin), rgba(4, 8, 14, 0.98) min(238px, 40vmin))'
+                : isSniperScope
+                  ? 'radial-gradient(circle at center, transparent min(226px, 38vmin), rgba(5, 8, 12, 0.98) min(232px, 39vmin))'
+                  : isAcogScope
+                    ? 'radial-gradient(circle at center, transparent min(192px, 32.5vmin), rgba(8, 10, 15, 0.9) min(202px, 34vmin))'
+                    : 'radial-gradient(circle at center, transparent min(208px, 35.5vmin), rgba(9, 12, 18, 0.96) min(214px, 36.5vmin))',
             }}
           />
-          <div className="absolute w-[min(420px,72vmin)] h-[min(420px,72vmin)] rounded-full border-2 border-[#00D2FF]/65 flex items-center justify-center">
+          <div
+            className={`absolute rounded-full border-2 flex items-center justify-center ${
+              isThermalScope
+                ? 'w-[min(468px,79vmin)] h-[min(468px,79vmin)] border-cyan-300/75'
+                : isSniperScope
+                  ? 'w-[min(456px,77vmin)] h-[min(456px,77vmin)] border-emerald-400/70'
+                  : isAcogScope
+                    ? 'w-[min(392px,66vmin)] h-[min(392px,66vmin)] border-amber-400/70'
+                    : 'w-[min(420px,72vmin)] h-[min(420px,72vmin)] border-[#00D2FF]/65'
+            }`}
+          >
             <div className="absolute inset-6 rounded-full border border-white/10" />
-            <div className="absolute inset-x-0 h-px bg-[#00D2FF]/35" />
-            <div className="absolute inset-y-0 w-px bg-[#00D2FF]/35" />
-            {[-84, -50, -24, 24, 50, 84].map((offset) => (
+            <div
+              className={`absolute inset-x-0 h-px ${
+                isThermalScope
+                  ? 'bg-cyan-300/50'
+                  : isSniperScope
+                    ? 'bg-emerald-300/45'
+                    : isAcogScope
+                      ? 'bg-amber-300/35'
+                      : 'bg-[#00D2FF]/35'
+              }`}
+            />
+            <div
+              className={`absolute inset-y-0 w-px ${
+                isThermalScope
+                  ? 'bg-cyan-300/50'
+                  : isSniperScope
+                    ? 'bg-emerald-300/45'
+                    : isAcogScope
+                      ? 'bg-amber-300/35'
+                      : 'bg-[#00D2FF]/35'
+              }`}
+            />
+            {[-120, -84, -50, -24, 24, 50, 84, 120].map((offset) => (
               <React.Fragment key={offset}>
                 <div
-                  className="absolute w-px h-2 bg-white/50"
+                  className={`absolute ${
+                    isThermalScope
+                      ? 'w-px h-2.5 bg-cyan-200/75'
+                      : isSniperScope
+                        ? 'w-px h-2.5 bg-emerald-200/70'
+                        : isAcogScope
+                          ? 'w-px h-2 bg-amber-200/65'
+                          : 'w-px h-2 bg-white/50'
+                  }`}
                   style={{ transform: `translateX(${offset}px)` }}
                 />
                 <div
-                  className="absolute h-px w-2 bg-white/50"
+                  className={`absolute ${
+                    isThermalScope
+                      ? 'h-px w-2.5 bg-cyan-200/75'
+                      : isSniperScope
+                        ? 'h-px w-2.5 bg-emerald-200/70'
+                        : isAcogScope
+                          ? 'h-px w-2 bg-amber-200/65'
+                          : 'h-px w-2 bg-white/50'
+                  }`}
                   style={{ transform: `translateY(${offset}px)` }}
                 />
               </React.Fragment>
             ))}
-            <div className="w-2 h-2 rounded-full bg-[#00D2FF]" />
+            {isAcogScope && (
+              <>
+                <span className="absolute top-6 font-mono-tabular text-[10px] font-bold text-amber-300/90 tracking-widest">
+                  {activeWeapon.code} · 4X PRISM ACOG
+                </span>
+                <div className="w-2.5 h-2.5 border-t-2 border-l-2 border-amber-400 rotate-45 translate-y-1" />
+              </>
+            )}
+            {isSniperScope && (
+              <>
+                <span className="absolute top-6 font-mono-tabular text-[10px] font-bold text-emerald-300/90 tracking-widest">
+                  {activeWeapon.code} · 8X MIL-DOT
+                </span>
+                <span className="absolute bottom-6 font-mono-tabular text-[10px] font-bold text-amber-300/80">
+                  ZERO 300M · PRECISION BALLISTIC
+                </span>
+              </>
+            )}
+            {isThermalScope && (
+              <>
+                <span className="absolute top-6 font-mono-tabular text-[10px] font-bold text-cyan-300 tracking-widest">
+                  {activeWeapon.code} · 12X FLIR THERMAL
+                </span>
+                <span className="absolute bottom-6 font-mono-tabular text-[10px] font-bold text-rose-300/90">
+                  IR SIGNATURE LOCK · {hud.war20?.uavRemaining ? 'UAV LINKED' : 'OPTIC ACTIVE'}
+                </span>
+              </>
+            )}
+            {!isAcogScope && (
+              <div
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isThermalScope ? 'bg-rose-400' : isSniperScope ? 'bg-[#FF3B5C]' : 'bg-[#00D2FF]'
+                }`}
+              />
+            )}
           </div>
         </div>
       )}
@@ -215,74 +254,8 @@ export const HUD: React.FC<HUDProps> = ({
         </div>
       ))}
 
-      {/* Open-World 3D Screen-Space Waypoint Markers */}
-      {hud.openWorld?.screenMarkers.map((mk, idx) => (
-        <div
-          key={`${mk.label}-${idx}`}
-          className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none"
-          style={{ left: `${mk.screenX}px`, top: `${mk.screenY}px` }}
-        >
-          <div
-            className="px-2 py-0.5 rounded bg-[#0A0D12]/90 border text-[10px] font-display font-bold whitespace-nowrap flex items-center gap-1"
-            style={{ borderColor: mk.color, color: '#FFFFFF' }}
-          >
-            <MapPin className="w-3 h-3 shrink-0" style={{ color: mk.color }} />
-            <span>{mk.label}</span>
-            <span className="font-mono-tabular" style={{ color: mk.color }}>
-              {mk.distanceM}m
-            </span>
-          </div>
-        </div>
-      ))}
-
-      {/* Floating 3D Speech Bubble Anchored Above Speaking NPC */}
-      {hud.openWorld?.speechBubble && hud.openWorld.speechBubble.inFront && (
-        <div
-          className="absolute -translate-x-1/2 -translate-y-full pointer-events-none z-20 flex flex-col items-center max-w-xs"
-          style={{
-            left: `${hud.openWorld.speechBubble.screenX}px`,
-            top: `${hud.openWorld.speechBubble.screenY}px`,
-          }}
-        >
-          <div
-            className="px-3.5 py-2 rounded-xl bg-[#0D1320]/95 border-2 shadow-lg"
-            style={{ borderColor: hud.openWorld.speechBubble.accentColor }}
-          >
-            <div className="flex items-center justify-between gap-2 mb-0.5">
-              <span
-                className="font-display text-[11px] font-extrabold tracking-wide uppercase"
-                style={{ color: hud.openWorld.speechBubble.accentColor }}
-              >
-                {hud.openWorld.speechBubble.speakerName}
-              </span>
-              <span className="flex items-center gap-0.5">
-                <span
-                  className="w-1 h-2.5 rounded-full animate-pulse"
-                  style={{ backgroundColor: hud.openWorld.speechBubble.accentColor }}
-                />
-                <span
-                  className="w-1 h-3.5 rounded-full animate-pulse"
-                  style={{ backgroundColor: hud.openWorld.speechBubble.accentColor }}
-                />
-                <span
-                  className="w-1 h-2 rounded-full animate-pulse"
-                  style={{ backgroundColor: hud.openWorld.speechBubble.accentColor }}
-                />
-              </span>
-            </div>
-            <p className="text-xs text-white font-medium leading-snug">
-              {hud.openWorld.speechBubble.text}
-            </p>
-          </div>
-          <div
-            className="w-2.5 h-2.5 rotate-45 -mt-1.5 bg-[#0D1320] border-r-2 border-b-2"
-            style={{ borderColor: hud.openWorld.speechBubble.accentColor }}
-          />
-        </div>
-      )}
-
-      {/* Dynamic Crosshair */}
-      {!hud.isAds && !isScoped && !hud.openWorld?.inVehicle && (
+      {/* Dynamic Crosshair (Hidden while ADS or Scoped) */}
+      {!hud.isAds && !isScoped && (
         <div
           ref={crosshairRef}
           className="xhair-root absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
@@ -390,8 +363,6 @@ export const HUD: React.FC<HUDProps> = ({
               />
             </div>
           )}
-
-          {/* Hitmarker */}
         </div>
       )}
 
@@ -423,7 +394,7 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
         )}
 
-        {hud.isReloading && !hud.isAimingGrenade && (
+        {hud.isReloading && !hud.isAimingGrenade && !holdingKnife && !holdingGrenade && (
           <div className="absolute left-1/2 top-9 -translate-x-1/2 w-24 h-1.5 rounded bg-[#141925] border border-[#2B3750] overflow-hidden">
             <div
               className="h-full bg-[#F59E0B]"
@@ -459,11 +430,11 @@ export const HUD: React.FC<HUDProps> = ({
                   className={
                     blip.kind === 'boss'
                       ? 'w-2.5 h-2.5 rotate-45'
-                      : blip.kind === 'shop'
-                        ? 'w-2 h-2 rounded-xs border border-white/70'
-                        : blip.kind === 'police'
-                          ? 'w-2.5 h-2.5 rounded-full animate-pulse ring-2 ring-[#38BDF8]/60'
-                          : blip.kind === 'pickup' || blip.kind === 'npc'
+                      : blip.kind === 'knife'
+                        ? 'w-2 h-2 rotate-45 ring-1 ring-white/80'
+                        : blip.kind === 'rival'
+                          ? 'w-2.5 h-2.5 rounded-full ring-1 ring-white/70'
+                          : blip.kind === 'pickup' || blip.kind === 'grenade' || blip.kind === 'barrel'
                             ? 'w-1.5 h-1.5 rounded-sm'
                             : 'w-2 h-2 rounded-full'
                   }
@@ -479,65 +450,9 @@ export const HUD: React.FC<HUDProps> = ({
             {hud.fps} FPS · {formatTimer(hud.elapsedSeconds)}
           </div>
         )}
-
-        {/* Open-World Objective & Hustle Tracker */}
-        {hud.openWorld && (
-          <div className="w-72 p-3 rounded-xl bg-[#131824]/95 border-2 border-[#263147] flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-[10px] font-mono-tabular font-bold">
-              <span className={hud.openWorld.activeMissionTitle ? 'text-[#00D2FF]' : 'text-emerald-400'}>
-                {hud.openWorld.activeMissionTitle ? 'ACTIVE CONTRACT' : 'FREE MODE · NEW VERIDIA'}
-              </span>
-              <span className="text-[#F59E0B]">
-                {hud.openWorld.completedMissionsCount}/{hud.openWorld.totalStoryMissionsCount} JOBS · {hud.openWorld.collectedIntelCount}/{hud.openWorld.totalIntelCount} STASHES
-              </span>
-            </div>
-
-            {hud.openWorld.activeMissionTitle ? (
-              <>
-                <div className="font-display text-xs font-extrabold text-white">
-                  {hud.openWorld.activeMissionTitle}
-                </div>
-                <div className="text-[11px] text-slate-300 leading-snug">
-                  {hud.openWorld.stageInstruction}
-                </div>
-                {hud.openWorld.stageProgressRatio !== null && (
-                  <div className="w-full h-1.5 rounded bg-[#0D111A] overflow-hidden mt-1">
-                    <div
-                      className="h-full bg-[#00D2FF]"
-                      style={{ width: `${Math.round(hud.openWorld.stageProgressRatio * 100)}%` }}
-                    />
-                  </div>
-                )}
-                {hud.openWorld.stageProgressLabel && (
-                  <div className="font-mono-tabular text-[11px] font-bold text-[#F59E0B]">
-                    {hud.openWorld.stageProgressLabel}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="text-[11px] text-slate-300 leading-snug">
-                {hud.openWorld.waypointLabel
-                  ? `GPS: ${hud.openWorld.waypointLabel} (${hud.openWorld.waypointDistanceM ?? 0}m)`
-                  : 'Free Mode: Enter shops & houses, jack cars or Metro Bus, talk to NPCs, or open City Map [M].'}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={onOpenWorldMap}
-              className="pointer-events-auto mt-1 px-2.5 py-1 rounded bg-[#1A2234] hover:bg-[#232D42] border border-[#2E3C56] font-display text-[10px] font-bold text-[#00D2FF] flex items-center justify-between cursor-pointer"
-            >
-              <span className="flex items-center gap-1">
-                <Compass className="w-3 h-3" />
-                NEW VERIDIA CITY MAP
-              </span>
-              <span className="font-mono-tabular text-slate-300">[M]</span>
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Top Center: 1v1 Duel Scoreboard OR Open-World Region Banner OR Standard Wave Strip */}
+      {/* Top Center: 1v1 Duel Scoreboard OR 20v20 Battle Bar OR Combat Ops Wave Strip */}
       <div className="absolute top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2">
         {hud.mode === 'duel' && hud.duelState ? (
           <div className="flex flex-col items-center gap-1.5">
@@ -553,7 +468,8 @@ export const HUD: React.FC<HUDProps> = ({
 
               <div className="flex flex-col items-center px-2">
                 <span className="font-mono-tabular text-[10px] font-bold text-[#F59E0B]">
-                  ROUND {hud.duelState.currentRound} · FT{hud.duelState.roundsToWin}
+                  ROUND {hud.duelState.currentRound} · FT{hud.duelState.roundsToWin} ·{' '}
+                  {hud.duelState.difficultyLabel}
                 </span>
                 <span className="font-mono-tabular text-[10px] text-slate-400">
                   {hud.duelState.roundPhase === 'intro'
@@ -574,10 +490,11 @@ export const HUD: React.FC<HUDProps> = ({
               </div>
             </div>
 
-            {/* Rival Status Bar */}
             <div className="w-72 px-3 py-1.5 rounded-lg bg-[#131824]/90 border border-[#263147]">
               <div className="flex items-center justify-between text-[10px] font-mono-tabular font-bold mb-1">
-                <span className="text-[#FF3B5C]">{hud.duelState.rivalName} ({hud.duelState.rivalTitle})</span>
+                <span className="text-[#FF3B5C]">
+                  {hud.duelState.rivalName} ({hud.duelState.rivalTitle})
+                </span>
                 <span className="text-slate-300">
                   {hud.duelState.rivalHp + hud.duelState.rivalShield} HP/SHD
                 </span>
@@ -585,103 +502,111 @@ export const HUD: React.FC<HUDProps> = ({
               <div className="w-full h-1.5 rounded bg-[#0D111A] overflow-hidden flex gap-0.5">
                 <div
                   className="h-full bg-[#FF3B5C]"
-                  style={{ width: `${Math.max(0, (hud.duelState.rivalHp / Math.max(1, hud.duelState.rivalMaxHp)) * 100)}%` }}
+                  style={{
+                    width: `${Math.max(0, (hud.duelState.rivalHp / Math.max(1, hud.duelState.rivalMaxHp)) * 100)}%`,
+                  }}
                 />
               </div>
             </div>
           </div>
-        ) : hud.openWorld ? (
+        ) : hud.mode === 'war20' && hud.war20 ? (
           <div className="flex flex-col items-center gap-1.5">
             <div className="flex items-center gap-4 px-5 py-2 rounded-xl bg-[#131824]/95 border-2 border-[#263147]">
-              <span className="font-display font-bold text-sm text-white">
-                {hud.openWorld.regionName.toUpperCase()}
-              </span>
-              <div className="h-4 w-0.5 bg-[#263147]" />
-              <span
-                className={`font-mono-tabular text-xs font-bold ${
-                  hud.openWorld.activeMissionId ? 'text-[#F59E0B]' : 'text-[#00D2FF]'
-                }`}
-              >
-                {hud.openWorld.activeMissionId ? 'ACTIVE JOB' : 'FREE MODE'}
-              </span>
-              <div className="h-4 w-0.5 bg-[#263147]" />
-              <div className="flex items-center gap-1 text-xs font-mono-tabular font-bold text-emerald-400">
-                <Coins className="w-3.5 h-3.5" />
-                <span>${hud.openWorld.cash.toLocaleString()}</span>
+              <div className="flex items-center gap-2.5">
+                <div className="text-right">
+                  <div className="font-display text-xs font-extrabold text-[#38BDF8]">
+                    BLUE FORCE
+                  </div>
+                  <div className="font-mono-tabular text-[10px] text-slate-400">
+                    {hud.war20.blueAlive}/20 ALIVE
+                  </div>
+                </div>
+                <span className="font-mono-tabular font-extrabold text-2xl text-[#38BDF8]">
+                  {hud.war20.blueTickets}
+                </span>
               </div>
-              <div className="h-4 w-0.5 bg-[#263147]" />
-              <div className="text-xs font-mono-tabular font-bold text-[#F59E0B]">
-                {hud.openWorld.streetRep} REP
+
+              <div className="h-7 w-0.5 bg-[#263147]" />
+
+              <div className="flex flex-col items-center">
+                <span className="font-display text-[11px] font-extrabold text-white tracking-wide">
+                  {hud.war20.sectorObjectiveLabel}
+                </span>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="font-mono-tabular text-xs font-bold text-emerald-400">
+                    ${hud.war20.warCash.toLocaleString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenWar20Shop}
+                    className="pointer-events-auto px-2 py-0.5 rounded bg-[#1E2A40] hover:bg-[#293957] border border-[#38BDF8]/50 font-mono-tabular text-[10px] font-bold text-[#38BDF8] flex items-center gap-1 cursor-pointer"
+                  >
+                    <ShoppingBag className="w-3 h-3" />
+                    [{formatKeyCode(kb.shop)}] SHOP
+                  </button>
+                </div>
+              </div>
+
+              <div className="h-7 w-0.5 bg-[#263147]" />
+
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono-tabular font-extrabold text-2xl text-[#FF3B5C]">
+                  {hud.war20.redTickets}
+                </span>
+                <div className="text-left">
+                  <div className="font-display text-xs font-extrabold text-[#FF3B5C]">
+                    RED FORCE
+                  </div>
+                  <div className="font-mono-tabular text-[10px] text-slate-400">
+                    {hud.war20.redAlive}/20 ALIVE
+                  </div>
+                </div>
               </div>
             </div>
 
-            {/* Wanted Level & NVPD Arrest / Pursuit Indicator */}
-            {hud.openWorld.wanted.stars > 0 && (
-              <div
-                className={`px-4 py-1.5 rounded-xl bg-[#111520]/95 border-2 flex items-center gap-3 ${
-                  hud.openWorld.wanted.policeMode === 'lethal'
-                    ? 'border-[#FF3B5C]'
-                    : hud.openWorld.wanted.policeMode === 'arresting'
-                      ? 'border-[#F59E0B]'
-                      : 'border-[#38BDF8]'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  {[1, 2, 3, 4, 5].map((starIdx) => {
-                    const lit = starIdx <= hud.openWorld!.wanted.stars;
-                    return (
-                      <Star
-                        key={starIdx}
-                        className={`w-4 h-4 ${
-                          lit
-                            ? hud.openWorld!.wanted.stars >= 2
-                              ? 'text-[#FF3B5C] fill-[#FF3B5C] animate-pulse'
-                              : 'text-[#F59E0B] fill-[#F59E0B] animate-pulse'
-                            : 'text-[#263147]'
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
-
-                <span
-                  className={`font-display text-[11px] font-extrabold tracking-wide ${
-                    hud.openWorld.wanted.policeMode === 'lethal'
-                      ? 'text-[#FF3B5C]'
-                      : hud.openWorld.wanted.policeMode === 'arresting'
-                        ? 'text-[#F59E0B]'
-                        : 'text-[#38BDF8]'
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {hud.war20.sectors.map((sec) => (
+                <div
+                  key={sec.id}
+                  className={`px-2.5 py-1 rounded-md border font-mono-tabular text-[10px] font-extrabold flex items-center gap-1.5 ${
+                    sec.owner === 'blue'
+                      ? 'bg-[#11253B]/95 border-[#38BDF8] text-[#38BDF8]'
+                      : sec.owner === 'red'
+                        ? 'bg-[#2B121D]/95 border-[#FF3B5C] text-[#FF3B5C]'
+                        : 'bg-[#171E2E]/95 border-[#FACC15]/60 text-[#FACC15]'
                   }`}
                 >
-                  {hud.openWorld.wanted.policeMode === 'arresting'
-                    ? 'NVPD ARRESTING — RUN OR RESIST!'
-                    : hud.openWorld.wanted.policeMode === 'lethal'
-                      ? 'NVPD LETHAL PURSUIT'
-                      : 'EVADING POLICE'}
+                  <span>SECTOR {sec.code}</span>
+                  <span className="text-[9px] text-slate-300">
+                    {sec.owner === 'neutral' ? `${Math.round(Math.abs(sec.progress))}%` : sec.owner.toUpperCase()}
+                  </span>
+                </div>
+              ))}
+
+              <div className="px-2.5 py-1 rounded-md bg-[#131824]/95 border border-[#263147] font-mono-tabular text-[10px] font-bold text-slate-200">
+                [V] SQUAD: <span className="text-[#38BDF8]">{hud.war20.squadOrder.toUpperCase()}</span>
+              </div>
+
+              {hud.war20.uavRemaining > 0 && (
+                <div className="px-2.5 py-1 rounded-md bg-[#11253B]/95 border border-[#38BDF8] font-mono-tabular text-[10px] font-extrabold text-[#38BDF8]">
+                  UAV SWEEP {hud.war20.uavRemaining.toFixed(0)}s
+                </div>
+              )}
+            </div>
+
+            {hud.war20.activeContract && (
+              <div className="px-3.5 py-1 rounded-lg bg-[#131824]/92 border border-[#F59E0B]/55 font-mono-tabular text-[10px] flex items-center gap-2">
+                <span className="font-bold text-[#F59E0B]">CONTRACT:</span>
+                <span className="text-slate-200">{hud.war20.activeContract.description}</span>
+                <span className="font-bold text-emerald-400">
+                  ({hud.war20.activeContract.progress}/{hud.war20.activeContract.target}) · +${hud.war20.activeContract.rewardCash}
                 </span>
+              </div>
+            )}
 
-                {hud.openWorld.wanted.policeMode === 'arresting' &&
-                  hud.openWorld.wanted.arrestProgress > 0.02 && (
-                    <div className="w-24 h-2 rounded bg-[#090C12] overflow-hidden border border-[#F59E0B]/50">
-                      <div
-                        className="h-full bg-[#FF3B5C]"
-                        style={{
-                          width: `${Math.round(hud.openWorld.wanted.arrestProgress * 100)}%`,
-                        }}
-                      />
-                    </div>
-                  )}
-
-                {hud.openWorld.wanted.policeMode === 'searching' && (
-                  <div className="w-20 h-1.5 rounded bg-[#090C12] overflow-hidden">
-                    <div
-                      className="h-full bg-[#38BDF8]"
-                      style={{
-                        width: `${Math.round(hud.openWorld.wanted.searchTimerRatio * 100)}%`,
-                      }}
-                    />
-                  </div>
-                )}
+            {hud.war20.playerRespawnTimer > 0 && (
+              <div className="px-4 py-1.5 rounded-lg bg-[#2B121D]/95 border-2 border-[#FF3B5C] font-display text-xs font-extrabold text-white tracking-wide">
+                KIA · REDEPLOYING AT BLUE FOB IN {hud.war20.playerRespawnTimer.toFixed(1)}s
               </div>
             )}
           </div>
@@ -776,7 +701,7 @@ export const HUD: React.FC<HUDProps> = ({
         )}
       </div>
 
-      {/* Top Right: Real-Time Player-Named Kill Feed */}
+      {/* Top Right: Kill Feed */}
       <div className="absolute top-4 right-4 flex flex-col items-end gap-1.5 max-w-[42vw]">
         {hud.overdriveRemaining > 0 && (
           <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#2B121D] border-2 border-[#FF3B5C] text-xs font-mono-tabular font-bold text-[#FF3B5C]">
@@ -787,6 +712,7 @@ export const HUD: React.FC<HUDProps> = ({
 
         {hud.killFeed.slice(0, 5).map((item) => {
           const playerKill = item.killerTeam === 'player';
+          const allyKill = item.killerTeam === 'ally';
           return (
             <div
               key={item.id}
@@ -795,14 +721,18 @@ export const HUD: React.FC<HUDProps> = ({
                   ? 'border-[#FF3B5C]'
                   : item.isSlidingKill
                     ? 'border-[#00D2FF]'
-                    : playerKill
+                    : playerKill || allyKill
                       ? 'border-[#263147]'
                       : 'border-[#FF3B5C]/70'
               }`}
             >
               <span
                 className={`font-display font-bold tracking-wide ${
-                  playerKill ? 'text-[#00D2FF]' : 'text-[#FF3B5C]'
+                  playerKill
+                    ? 'text-[#00D2FF]'
+                    : allyKill
+                      ? 'text-[#38BDF8]'
+                      : 'text-[#FF3B5C]'
                 }`}
               >
                 {item.killerName}
@@ -822,7 +752,11 @@ export const HUD: React.FC<HUDProps> = ({
               <ArrowRight className="w-3 h-3 text-slate-500 shrink-0" />
               <span
                 className={`font-semibold ${
-                  item.victimTeam === 'player' ? 'text-[#00D2FF]' : 'text-white'
+                  item.victimTeam === 'player'
+                    ? 'text-[#00D2FF]'
+                    : item.victimTeam === 'ally'
+                      ? 'text-[#38BDF8]'
+                      : 'text-white'
                 }`}
               >
                 {item.victimName}
@@ -837,46 +771,13 @@ export const HUD: React.FC<HUDProps> = ({
         })}
       </div>
 
-      {/* Live Radio Dialogue Portrait Banner (in-mission comms) */}
-      {hud.activeDialogue && (
-        <div
-          className="absolute bottom-28 left-1/2 -translate-x-1/2 max-w-xl w-[90vw] px-4 py-2.5 rounded-xl bg-[#111622]/95 border-2 flex items-center gap-3"
-          style={{ borderColor: hud.activeDialogue.accentColor }}
-        >
-          <div className="w-9 h-9 rounded-lg bg-[#1A2234] flex items-center justify-center shrink-0">
-            <Radio className="w-4 h-4" style={{ color: hud.activeDialogue.accentColor }} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span
-                className="font-display text-xs font-extrabold"
-                style={{ color: hud.activeDialogue.accentColor }}
-              >
-                {hud.activeDialogue.callsign}
-              </span>
-              <span className="text-[10px] font-mono-tabular text-slate-400">
-                {hud.activeDialogue.role}
-              </span>
-            </div>
-            <p className="text-xs text-white leading-snug mt-0.5">{hud.activeDialogue.text}</p>
-          </div>
-        </div>
-      )}
-
-      {/* Open-World Context Interaction Prompt */}
-      {hud.interactionPrompt && (
-        <div className="absolute bottom-44 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-lg bg-[#131824]/95 border-2 border-[#F59E0B] font-display text-xs font-bold text-white tracking-wide">
-          {hud.interactionPrompt}
-        </div>
-      )}
-
-      {/* Click-to-Lock Prompt (suppressed while shop or dialogue choice modal is open) */}
-      {!hud.pointerLocked && !hud.openWorld?.activeChoice && !hud.openWorld?.activeShop && (
+      {/* Click-to-Lock Prompt */}
+      {!hud.pointerLocked && !hud.war20?.shopOpen && (
         <div className="absolute bottom-28 left-1/2 -translate-x-1/2 pointer-events-auto">
           <button
             type="button"
             onClick={onRequestPointerLock}
-            className="rivals-btn px-5 py-2 rounded-xl bg-[#FF3B5C] hover:bg-[#FF5270] border-2 border-[#BE123C] border-b-[3px] text-xs font-display font-bold text-white cursor-pointer"
+            className="rivals-btn px-5 py-2 rounded-xl bg-[#FF3B5C] hover:bg-[#FF5270] border-2 border-[#BE123C] border-b-[3px] text-xs font-display font-bold text-white cursor-pointer whitespace-nowrap"
           >
             CLICK TO LOCK AIM
           </button>
@@ -944,171 +845,300 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
         </div>
+
+        {(hud.isCrouching || hud.isSliding) && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#232D42]">
+            {hud.isSliding && (
+              <span className="px-1.5 py-0.5 rounded bg-[#16283B] border border-[#00D2FF]/60 font-mono-tabular text-[9px] font-extrabold text-[#00D2FF]">
+                SLIDE
+              </span>
+            )}
+            {hud.isCrouching && !hud.isSliding && (
+              <span className="px-1.5 py-0.5 rounded bg-[#1C2436] border border-slate-500/60 font-mono-tabular text-[9px] font-extrabold text-slate-300">
+                CROUCH
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Bottom Center: City Vehicle Telemetry Strip OR 5-Slot Weapon Hotbar */}
-      {hud.openWorld?.inVehicle ? (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 px-5 py-3 rounded-xl bg-[#131824]/95 border-2 border-[#00D2FF] flex items-center gap-5">
-          <div>
-            <div className="font-display text-xs font-bold text-[#00D2FF] uppercase">
-              {hud.openWorld.vehicleLabel ?? 'CITY VEHICLE'}
-            </div>
-            <div className="font-mono-tabular text-2xl font-extrabold text-white">
-              {hud.openWorld.vehicleSpeedKph} <span className="text-xs text-slate-400">KPH</span>
-            </div>
-          </div>
-
-          <div className="w-28 flex flex-col gap-1">
-            <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400">
-              <span>TURBO</span>
-              <span>{Math.round(hud.openWorld.vehicleBoostRatio * 100)}%</span>
-            </div>
-            <div className="w-full h-2 rounded bg-[#0D111A] overflow-hidden">
-              <div
-                className="h-full bg-[#F59E0B]"
-                style={{ width: `${Math.round(hud.openWorld.vehicleBoostRatio * 100)}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="w-28 flex flex-col gap-1">
-            <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400">
-              <span className="flex items-center gap-1">
-                <Fuel className="w-3 h-3 text-emerald-400" />
-                FUEL
-              </span>
-              <span className={hud.openWorld.vehicleFuelRatio < 0.25 ? 'text-[#FF3B5C] font-bold' : ''}>
-                {Math.round(hud.openWorld.vehicleFuelRatio * 100)}%
-              </span>
-            </div>
-            <div className="w-full h-2 rounded bg-[#0D111A] overflow-hidden">
-              <div
-                className={`h-full ${
-                  hud.openWorld.vehicleFuelRatio < 0.25 ? 'bg-[#FF3B5C]' : 'bg-emerald-500'
-                }`}
-                style={{ width: `${Math.round(hud.openWorld.vehicleFuelRatio * 100)}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="text-[11px] font-mono-tabular text-slate-300 leading-tight">
-            W/S Drive · A/D Steer
-            <br />
-            Shift Boost · H Horn · E Exit
+      {/* Interaction / Knife Pickup Prompt */}
+      {hud.interactionPrompt && (
+        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 pointer-events-none">
+          <div className="px-4 py-1.5 rounded-lg bg-[#131824]/95 border-2 border-[#22D3EE] font-display text-xs font-extrabold tracking-wide text-white uppercase">
+            {hud.interactionPrompt}
           </div>
         </div>
-      ) : (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-end gap-2 pointer-events-auto">
-          {WEAPON_ORDER.map((id) => {
-            const w = WEAPONS[id];
-            const rt = hud.weapons.find((item) => item.id === id);
-            const active = id === hud.activeWeaponId;
-            const locked = rt ? !rt.unlocked : false;
+      )}
+
+      {/* Bottom Center: 20v20 Single-Gun Hotbar OR Rearrangeable 5-Slot Combat Ops Hotbar */}
+      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-end gap-2 pointer-events-auto">
+        {hud.mode === 'war20' ? (
+          <>
+            <div className="rivals-btn relative w-32 h-15 rounded-xl border-2 border-b-[3px] bg-[#232D42] border-[#38BDF8] -translate-y-1 flex flex-col items-center justify-center gap-1">
+              <span className="absolute top-1 left-2 font-mono-tabular text-[9px] font-bold text-[#38BDF8]">
+                {hud.activeOpticShortName}{hud.war20?.isSuppressedWeapon ? '·SIL' : ''}
+              </span>
+              <span className="absolute top-1 right-2 font-mono-tabular text-[10px] font-bold text-slate-200">
+                {activeRuntime?.magAmmo ?? 0}
+              </span>
+              <WeaponIcon
+                sourceKind="weapon"
+                weaponId={hud.activeWeaponId}
+                className="w-11 h-4 mt-2 text-white"
+              />
+              <span className="font-display text-[10px] font-bold tracking-wide text-slate-200 leading-none">
+                {activeWeapon.code}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenWar20Shop}
+              className="rivals-btn relative w-22 h-15 rounded-xl border-2 border-b-[3px] bg-[#131824]/95 border-[#F59E0B]/70 hover:border-[#F59E0B] flex flex-col items-center justify-center gap-1 cursor-pointer"
+            >
+              <span className="absolute top-1 left-2 font-mono-tabular text-[10px] font-bold text-[#F59E0B]">
+                {formatKeyCode(kb.shop)}
+              </span>
+              <ShoppingBag className="w-4 h-4 mt-2 text-[#F59E0B]" />
+              <span className="font-display text-[10px] font-bold leading-none text-white">
+                ARMORY
+              </span>
+            </button>
+
+            {WAR20_SUPPORT_CALLINS.map((sup) => {
+              const cash = hud.war20?.warCash ?? 0;
+              const onCd = sup.id === 'airstrike' && (hud.war20?.airstrikeCooldown ?? 0) > 0;
+              const canBuy = cash >= sup.price && !onCd;
+              return (
+                <button
+                  key={sup.id}
+                  type="button"
+                  disabled={!canBuy}
+                  onClick={() => onBuyWar20Support?.(sup.id, sup.price)}
+                  className={`rivals-btn relative w-19 h-15 rounded-xl border-2 border-b-[3px] flex flex-col items-center justify-center gap-0.5 ${
+                    canBuy
+                      ? 'bg-[#131824]/95 border-[#2C3A54] hover:border-white/60 cursor-pointer'
+                      : 'bg-[#0E121B]/80 border-[#1E2638] opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <span
+                    className="absolute top-1 left-1.5 font-mono-tabular text-[10px] font-bold"
+                    style={{ color: sup.accentHex }}
+                  >
+                    {sup.keyHint}
+                  </span>
+                  <span className="font-mono-tabular text-[10px] font-extrabold text-emerald-400 mt-2">
+                    {onCd ? `${Math.ceil(hud.war20?.airstrikeCooldown ?? 0)}s` : `$${sup.price}`}
+                  </span>
+                  <span className="font-display text-[9px] font-bold text-slate-200 leading-none uppercase">
+                    {sup.id === 'overdrive' ? 'STIM' : sup.id === 'airstrike' ? 'MORTAR' : sup.id}
+                  </span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={onSelectGrenade}
+              className={`rivals-btn relative w-22 h-15 rounded-xl border-2 border-b-[3px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                hud.isAimingGrenade
+                  ? 'bg-[#232D42] border-[#FF3B5C] -translate-y-1'
+                  : 'bg-[#131824]/95 border-[#263147] hover:border-[#3A4A66] opacity-90 hover:opacity-100'
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-2 font-mono-tabular text-[10px] font-bold ${
+                  hud.isAimingGrenade ? 'text-[#FF3B5C]' : 'text-slate-400'
+                }`}
+              >
+                {formatKeyCode(kb.grenade)}
+              </span>
+              <span className="absolute top-1 right-2 font-mono-tabular text-[10px] font-bold text-white">
+                ×{hud.grenadeCount}
+              </span>
+              <Bomb
+                className="w-4 h-4 mt-2"
+                style={{ color: activeGrenade.accentHexStr }}
+              />
+              <span
+                className="font-display text-[10px] font-bold leading-none"
+                style={{ color: activeGrenade.accentHexStr }}
+              >
+                {hud.isAimingGrenade ? 'THROW' : activeGrenade.code}
+              </span>
+            </button>
+          </>
+        ) : (
+          hud.hotbarSlots.map((slot) => {
+            const slotKeyAction = `slot${slot.slotIndex + 1}` as KeybindAction;
+            const slotKeyLabel = formatKeyCode(kb[slotKeyAction] ?? `Digit${slot.slotIndex + 1}`);
+            const isKnife = slot.kind === 'knife';
+            const isGrenade = slot.kind === 'grenade';
+            const emptyKnives = isKnife && slot.ammoCount <= 0;
+
             return (
               <button
-                key={id}
+                key={`${slot.item}-${slot.slotIndex}`}
                 type="button"
-                disabled={locked}
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onSelectWeapon(id);
+                  onSelectHotbarSlot(slot.slotIndex);
                 }}
-                className={`rivals-btn relative w-22 h-15 rounded-xl border-2 border-b-[3px] flex flex-col items-center justify-center gap-1 ${
-                  locked
-                    ? 'bg-[#0E121B]/80 border-[#1E2638] opacity-45 cursor-not-allowed'
-                    : active
-                      ? 'bg-[#232D42] border-[#FF3B5C] -translate-y-1 cursor-pointer'
-                      : 'bg-[#131824]/95 border-[#263147] hover:border-[#3A4A66] opacity-85 hover:opacity-100 cursor-pointer'
+                className={`rivals-btn relative w-22 h-15 rounded-xl border-2 border-b-[3px] flex flex-col items-center justify-center gap-1 cursor-pointer overflow-hidden ${
+                  slot.isActive
+                    ? isKnife
+                      ? 'bg-[#132935] border-[#22D3EE] -translate-y-1'
+                      : 'bg-[#232D42] border-[#FF3B5C] -translate-y-1'
+                    : 'bg-[#131824]/95 border-[#263147] hover:border-[#3A4A66] opacity-90 hover:opacity-100'
                 }`}
               >
                 <span
                   className={`absolute top-1 left-2 font-mono-tabular text-[10px] font-bold ${
-                    active ? 'text-[#FF3B5C]' : 'text-slate-400'
+                    slot.isActive
+                      ? isKnife
+                        ? 'text-[#22D3EE]'
+                        : 'text-[#FF3B5C]'
+                      : 'text-slate-400'
                   }`}
                 >
-                  {w.slot}
+                  {slotKeyLabel}
                 </span>
-                <span className="absolute top-1 right-2 font-mono-tabular text-[10px] font-bold text-slate-300">
-                  {locked ? <Lock className="w-3 h-3 text-slate-500" /> : (rt?.magAmmo ?? 0)}
+
+                <span
+                  className={`absolute top-1 right-2 font-mono-tabular text-[10px] font-bold ${
+                    emptyKnives ? 'text-[#FF3B5C]' : 'text-slate-200'
+                  }`}
+                >
+                  {isKnife
+                    ? `${slot.ammoCount}/${slot.maxAmmo}`
+                    : isGrenade
+                      ? `×${slot.ammoCount}`
+                      : slot.ammoCount}
                 </span>
-                <WeaponIcon
-                  sourceKind="weapon"
-                  weaponId={id}
-                  className={`w-9 h-4 mt-2 ${active ? 'text-white' : 'text-slate-300'}`}
-                />
-                <span className="font-display text-[10px] font-bold tracking-wide text-slate-200 leading-none">
-                  {locked ? 'SHOP' : w.code}
+
+                {isKnife ? (
+                  <WeaponIcon
+                    sourceKind="knife"
+                    className={`w-8 h-4 mt-2 ${emptyKnives ? 'text-[#FF3B5C]' : 'text-[#22D3EE]'}`}
+                  />
+                ) : isGrenade ? (
+                  <Bomb
+                    className="w-4 h-4 mt-2"
+                    style={{ color: activeGrenade.accentHexStr }}
+                  />
+                ) : (
+                  <WeaponIcon
+                    sourceKind="weapon"
+                    weaponId={slot.weaponId ?? 'carbine'}
+                    className={`w-9 h-4 mt-2 ${slot.isActive ? 'text-white' : 'text-slate-300'}`}
+                  />
+                )}
+
+                <span
+                  className="font-display text-[10px] font-bold tracking-wide leading-none"
+                  style={isGrenade ? { color: activeGrenade.accentHexStr } : undefined}
+                >
+                  {emptyKnives ? 'PICK UP' : slot.label}
                 </span>
+
+                {isGrenade && hud.grenadeCount < hud.maxGrenades && hud.grenadeRechargeRatio > 0 && (
+                  <div className="absolute bottom-0 inset-x-0 h-1 bg-[#0D111A]">
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${Math.round(hud.grenadeRechargeRatio * 100)}%`,
+                        backgroundColor: activeGrenade.accentHexStr,
+                      }}
+                    />
+                  </div>
+                )}
               </button>
             );
-          })}
+          })
+        )}
+      </div>
 
-          {/* Grenade Slot */}
-          <button
-            type="button"
-            onClick={onSelectGrenade}
-            className={`rivals-btn relative w-22 h-15 rounded-xl border-2 border-b-[3px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
-              hud.isAimingGrenade
-                ? 'bg-[#232D42] border-[#FF3B5C] -translate-y-1'
-                : 'bg-[#131824]/95 border-[#263147] hover:border-[#3A4A66] opacity-90 hover:opacity-100'
-            }`}
-          >
-            <span
-              className={`absolute top-1 left-2 font-mono-tabular text-[10px] font-bold ${
-                hud.isAimingGrenade ? 'text-[#FF3B5C]' : 'text-slate-400'
-              }`}
-            >
-              {formatKeyCode(kb.grenade)}/6
-            </span>
-            <span className="absolute top-1 right-2 font-mono-tabular text-[10px] font-bold text-white">
-              ×{hud.grenadeCount}
-            </span>
-            <Bomb
-              className="w-4 h-4 mt-2"
-              style={{ color: activeGrenade.accentHexStr }}
-            />
-            <span
-              className="font-display text-[10px] font-bold leading-none"
-              style={{ color: activeGrenade.accentHexStr }}
-            >
-              {hud.isAimingGrenade ? 'THROW' : activeGrenade.code}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {hud.isAimingGrenade && (
+      {hud.isAimingGrenade && !holdingGrenade && (
         <div className="absolute bottom-24 left-1/2 -translate-x-1/2 px-3 py-1 rounded-lg bg-[#131824]/90 border border-[#FF3B5C]/70 font-display text-[11px] font-bold tracking-wider text-white uppercase">
-          LMB / Release {formatKeyCode(kb.grenade)} to Throw · {formatKeyCode(kb.cycleGrenade)} Swap · RMB Cancel
+          {formatKeyCode(kb.fire)} / Release {formatKeyCode(kb.grenade)} to Throw ·{' '}
+          {formatKeyCode(kb.cycleGrenade)} Swap · {formatKeyCode(kb.ads)} Cancel
         </div>
       )}
 
-      {/* Bottom Right: Clean Ammo Block */}
-      {!hud.openWorld?.inVehicle && (
-        <div className="absolute bottom-5 right-5 w-56 p-3.5 rounded-xl bg-[#131824]/95 border-2 border-[#263147] flex items-center justify-between">
-          <div className="flex flex-col min-w-0 pr-2">
-            <span className="font-display font-bold text-sm text-white truncate">
-              {activeWeapon.name}
-            </span>
-            <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
-              {activeWeapon.fireModeLabel}
-            </span>
-          </div>
+      {/* Bottom Right: Active Weapon / Grenade / Combat Knife Readout */}
+      <div className="absolute bottom-5 right-5 w-60 p-3.5 rounded-xl bg-[#131824]/95 border-2 border-[#263147] flex items-center justify-between">
+        {holdingKnife ? (
+          <>
+            <div className="flex flex-col min-w-0 pr-2">
+              <span className="font-display font-bold text-sm text-[#22D3EE] truncate">
+                K-TAC COMBAT KNIFE
+              </span>
+              <span className="font-mono-tabular text-[10px] font-semibold text-slate-300">
+                {formatKeyCode(kb.fire)} THROW · {formatKeyCode(kb.ads)} STAB
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1 shrink-0">
+              <span
+                className={`font-mono-tabular font-extrabold text-3xl leading-none ${
+                  hud.throwingKnifeCount <= 0 ? 'text-[#FF3B5C]' : 'text-[#22D3EE]'
+                }`}
+              >
+                {hud.throwingKnifeCount}
+              </span>
+              <span className="font-mono-tabular text-sm font-bold text-slate-400">
+                /{hud.maxThrowingKnives}
+              </span>
+            </div>
+          </>
+        ) : holdingGrenade ? (
+          <>
+            <div className="flex flex-col min-w-0 pr-2">
+              <span
+                className="font-display font-bold text-sm truncate"
+                style={{ color: activeGrenade.accentHexStr }}
+              >
+                {activeGrenade.name}
+              </span>
+              <span className="font-mono-tabular text-[10px] font-semibold text-slate-300">
+                {formatKeyCode(kb.fire)} THROW · {formatKeyCode(kb.cycleGrenade)} SWAP
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1 shrink-0">
+              <span className="font-mono-tabular font-extrabold text-3xl leading-none text-white">
+                {hud.grenadeCount}
+              </span>
+              <span className="font-mono-tabular text-sm font-bold text-slate-400">
+                /{hud.maxGrenades}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-col min-w-0 pr-2">
+              <span className="font-display font-bold text-sm text-white truncate">
+                {activeWeapon.name}
+              </span>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-400">
+                {activeWeapon.fireModeLabel} · {hud.activeOpticShortName}
+              </span>
+            </div>
 
-          <div className="flex items-baseline gap-1 shrink-0">
-            <span
-              className={`font-mono-tabular font-extrabold text-3xl leading-none ${
-                lowAmmo ? 'text-[#FF3B5C]' : 'text-white'
-              }`}
-            >
-              {activeRuntime?.magAmmo ?? 0}
-            </span>
-            <span className="font-mono-tabular text-sm font-bold text-slate-400">
-              /{activeRuntime?.reserveAmmo ?? 0}
-            </span>
-          </div>
-        </div>
-      )}
+            <div className="flex items-baseline gap-1 shrink-0">
+              <span
+                className={`font-mono-tabular font-extrabold text-3xl leading-none ${
+                  lowAmmo ? 'text-[#FF3B5C]' : 'text-white'
+                }`}
+              >
+                {activeRuntime?.magAmmo ?? 0}
+              </span>
+              <span className="font-mono-tabular text-sm font-bold text-slate-400">
+                /{activeRuntime?.reserveAmmo ?? 0}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 };

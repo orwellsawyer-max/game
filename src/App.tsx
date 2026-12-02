@@ -1,47 +1,55 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CampaignHub } from './components/CampaignHub';
-import { CityInteractionsModal } from './components/CityInteractionsModal';
 import { HUD } from './components/HUD';
 import { MainMenu } from './components/MainMenu';
-import { OpenWorldMapModal } from './components/OpenWorldMapModal';
 import {
   EndMatchScreen,
   FieldUpgradeModal,
   PauseModal,
   SettingsModal,
 } from './components/PauseAndEndScreens';
+import { War20Hub } from './components/War20Hub';
+import { War20ShopModal } from './components/War20ShopModal';
 import { SoundEngine } from './engine/audio/SoundEngine';
 import { GameEngine } from './engine/core/GameEngine';
 import {
   addCareerCredits,
   claimCommendationReward,
-  createCampaignSlot,
   DEFAULT_KEYBINDS,
   DEFAULT_SETTINGS,
-  deleteCampaignSlot,
-  loadCampaignSlots,
+  formatKeyCode,
+  getWar20EquippedAttachments,
+  getWar20UnlockedAttachments,
   loadCareer,
   loadSettings,
+  loadWar20Profile,
+  purchaseNormalWeapon,
+  purchaseOrEquipNormalAttachment,
   purchaseSuitUpgrade,
   purchaseWeaponUpgrade,
   recordMatchToCareer,
   saveSettings,
-  updateCampaignSlot,
+  saveWar20Profile,
+  setNormalHotbarOrder,
+  setNormalLoadoutGuns,
+  War20ShopProfile,
 } from './engine/storage';
 import {
   ArenaModifierId,
-  CampaignSaveSlot,
+  AttachmentId,
+  AttachmentSlot,
   CareerRecord,
   DifficultyId,
+  DuelDifficultyId,
   GameMode,
   GameScreen,
   GameSettings,
+  HotbarSlotItem,
   HudSnapshot,
   MatchStats,
-  OpenWorldRegionId,
   RivalPersonaId,
   SectorId,
   SuitUpgradeStat,
+  War20SupportId,
   WeaponId,
   WeaponUpgradeStat,
 } from './engine/types';
@@ -56,15 +64,14 @@ export default function App() {
   const [selectedSector, setSelectedSector] = useState<SectorId>('foundry');
   const [selectedMode, setSelectedMode] = useState<GameMode>('campaign');
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyId>('veteran');
+  const [selectedDuelDifficulty, setSelectedDuelDifficulty] =
+    useState<DuelDifficultyId>('veteran');
   const [selectedModifier, setSelectedModifier] = useState<ArenaModifierId>('standard');
   const [selectedRivalId, setSelectedRivalId] = useState<RivalPersonaId>('kraken');
   const [duelRoundsToWin, setDuelRoundsToWin] = useState<number>(4);
 
-  const [campaignSlots, setCampaignSlots] = useState<CampaignSaveSlot[]>(() =>
-    loadCampaignSlots(),
-  );
-  const [activeCampaignSlotId, setActiveCampaignSlotId] = useState<1 | 2 | 3 | null>(null);
-  const [worldMapOpen, setWorldMapOpen] = useState(false);
+  const [war20Profile, setWar20Profile] = useState<War20ShopProfile>(() => loadWar20Profile());
+  const [war20ShopOpen, setWar20ShopOpen] = useState(false);
 
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -116,6 +123,8 @@ export default function App() {
       onPauseRequested: () => {
         setScreen((prev) => {
           if (prev === 'playing') {
+            engine.setWar20ShopOpen(false);
+            setWar20ShopOpen(false);
             engine.setPaused(true);
             return 'paused';
           }
@@ -126,9 +135,32 @@ export default function App() {
         const updated = addCareerCredits(delta);
         setCareer(updated);
       },
-      onCampaignSaveUpdate: (updatedSlot) => {
-        const nextList = updateCampaignSlot(updatedSlot);
-        setCampaignSlots(nextList);
+      onWar20CashChange: (newCash) => {
+        setWar20Profile((prev) => {
+          const next = { ...prev, warCash: newCash };
+          saveWar20Profile(next);
+          return next;
+        });
+      },
+      onWar20WeaponUnlocked: (weaponId) => {
+        setWar20Profile((prev) => {
+          const unlockedWeapons = prev.unlockedWeapons.includes(weaponId)
+            ? prev.unlockedWeapons
+            : [...prev.unlockedWeapons, weaponId];
+          const next = { ...prev, unlockedWeapons, equippedWeaponId: weaponId };
+          saveWar20Profile(next);
+          return next;
+        });
+      },
+      onWar20ShopToggle: () => {
+        setWar20ShopOpen((prev) => {
+          const next = !prev;
+          engine.setWar20ShopOpen(next);
+          if (!next) {
+            engine.requestPointerLock();
+          }
+          return next;
+        });
       },
       onMatchEnd: (stats) => {
         const updatedCareer = recordMatchToCareer(stats, true);
@@ -136,7 +168,7 @@ export default function App() {
         setMatchStats(stats);
         setUpgradesOpen(false);
         setSettingsOpen(false);
-        setWorldMapOpen(false);
+        setWar20ShopOpen(false);
         setScreen(stats.victory ? 'victory' : 'gameover');
       },
       onContextLost: () => {
@@ -158,35 +190,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Global [M] Tactical Map toggle while in Open-World Campaign
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'KeyM') return;
-      if (!hud?.openWorld || hud.cutscene) return;
-      if (hud.openWorld.activeChoice || hud.openWorld.activeShop) return;
-      if (screen !== 'playing' && !worldMapOpen) return;
-
-      e.preventDefault();
-      const engine = engineRef.current;
-      if (!engine) return;
-
-      setWorldMapOpen((prev) => {
-        const next = !prev;
-        if (next) {
-          engine.setPaused(true);
-          setScreen('paused');
-        } else {
-          engine.setPaused(false);
-          setScreen('playing');
-          engine.requestPointerLock();
-        }
-        return next;
-      });
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [hud?.openWorld, hud?.cutscene, screen, worldMapOpen]);
-
   const handleLaunchMatch = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -194,58 +197,174 @@ export default function App() {
     setMatchStats(null);
     setUpgradesOpen(false);
     setSettingsOpen(false);
-    setWorldMapOpen(false);
-    setActiveCampaignSlotId(null);
+    setWar20ShopOpen(false);
     setScreen('playing');
 
+    const loadout = {
+      guns: career.selectedLoadoutGuns,
+      hotbarOrder: career.hotbarOrder,
+      attachments: career.equippedAttachments,
+    };
+
     if (selectedMode === 'duel') {
-      engine.startDuel(selectedSector, selectedDifficulty, selectedRivalId, duelRoundsToWin);
+      engine.startDuel(
+        selectedSector,
+        selectedDuelDifficulty,
+        selectedRivalId,
+        duelRoundsToWin,
+        loadout,
+      );
     } else {
-      engine.startMatch(selectedSector, selectedMode, selectedDifficulty, selectedModifier);
+      engine.startMatch(
+        selectedSector,
+        selectedMode === 'war20' ? 'campaign' : selectedMode,
+        selectedDifficulty,
+        selectedModifier,
+        loadout,
+      );
     }
     engine.requestPointerLock();
   }, [
-    selectedSector,
-    selectedMode,
+    career.equippedAttachments,
+    career.hotbarOrder,
+    career.selectedLoadoutGuns,
+    duelRoundsToWin,
     selectedDifficulty,
+    selectedDuelDifficulty,
+    selectedMode,
     selectedModifier,
     selectedRivalId,
-    duelRoundsToWin,
+    selectedSector,
   ]);
 
-  const handleLaunchCampaign = useCallback(
-    (slot: CampaignSaveSlot) => {
-      const engine = engineRef.current;
-      if (!engine) return;
-      soundRef.current?.playUiClick();
-      setMatchStats(null);
-      setUpgradesOpen(false);
-      setSettingsOpen(false);
-      setWorldMapOpen(false);
-      setActiveCampaignSlotId(slot.slotId);
-      setScreen('playing');
-      engine.startOpenWorld(slot, slot.difficulty);
-      engine.requestPointerLock();
+  const handleDeployWar20 = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    soundRef.current?.playUiClick();
+    setMatchStats(null);
+    setUpgradesOpen(false);
+    setSettingsOpen(false);
+    setWar20ShopOpen(false);
+    setScreen('playing');
+    engine.startWar20(
+      selectedDifficulty,
+      war20Profile.equippedWeaponId,
+      war20Profile.warCash,
+      war20Profile.equippedAttachments,
+    );
+    engine.requestPointerLock();
+  }, [
+    selectedDifficulty,
+    war20Profile.equippedWeaponId,
+    war20Profile.warCash,
+    war20Profile.equippedAttachments,
+  ]);
+
+  const handleHubBuyOrEquipWar20Weapon = useCallback(
+    (weaponId: WeaponId, price: number, alreadyOwned: boolean) => {
+      setWar20Profile((prev) => {
+        if (!alreadyOwned && prev.warCash < price) {
+          soundRef.current?.playUpgradeError();
+          return prev;
+        }
+        soundRef.current?.playUpgradePurchase();
+        const nextCash = alreadyOwned ? prev.warCash : prev.warCash - price;
+        const unlockedWeapons = prev.unlockedWeapons.includes(weaponId)
+          ? prev.unlockedWeapons
+          : [...prev.unlockedWeapons, weaponId];
+        const next: War20ShopProfile = {
+          ...prev,
+          warCash: nextCash,
+          unlockedWeapons,
+          equippedWeaponId: weaponId,
+        };
+        saveWar20Profile(next);
+        return next;
+      });
     },
     [],
   );
 
-  const handleCreateCampaignSlot = useCallback(
-    (slotId: 1 | 2 | 3, callsign: string, difficulty: DifficultyId) => {
-      const nextList = createCampaignSlot(slotId, callsign, difficulty);
-      setCampaignSlots(nextList);
-      const created = nextList.find((s) => s.slotId === slotId);
-      if (created) {
-        handleLaunchCampaign(created);
+  const handleInMatchBuyOrEquipWar20Weapon = useCallback(
+    (weaponId: WeaponId, price: number, alreadyOwned: boolean) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const ok = engine.war20BuyOrEquipWeapon(weaponId, price, alreadyOwned);
+      if (ok) {
+        setWar20Profile((prev) => {
+          const unlockedWeapons = prev.unlockedWeapons.includes(weaponId)
+            ? prev.unlockedWeapons
+            : [...prev.unlockedWeapons, weaponId];
+          const next: War20ShopProfile = {
+            ...prev,
+            unlockedWeapons,
+            equippedWeaponId: weaponId,
+          };
+          saveWar20Profile(next);
+          return next;
+        });
       }
     },
-    [handleLaunchCampaign],
+    [],
   );
 
-  const handleDeleteCampaignSlot = useCallback((slotId: 1 | 2 | 3) => {
-    soundRef.current?.playUiClick();
-    setCampaignSlots(deleteCampaignSlot(slotId));
-  }, []);
+  const handleBuyOrEquipWar20Attachment = useCallback(
+    (
+      weaponId: WeaponId,
+      slot: AttachmentSlot,
+      attachmentId: AttachmentId,
+      price: number,
+      alreadyOwned: boolean,
+    ) => {
+      setWar20Profile((prev) => {
+        if (!alreadyOwned && prev.warCash < price) {
+          soundRef.current?.playUpgradeError();
+          return prev;
+        }
+        soundRef.current?.playUpgradePurchase();
+        const nextCash = alreadyOwned ? prev.warCash : prev.warCash - price;
+        const currentOwned = getWar20UnlockedAttachments(prev, weaponId);
+        const nextOwned = currentOwned.includes(attachmentId)
+          ? currentOwned
+          : [...currentOwned, attachmentId];
+        const currentEquipped = getWar20EquippedAttachments(prev, weaponId);
+        const nextEquipped = {
+          ...currentEquipped,
+          [slot]: attachmentId,
+        };
+        const next: War20ShopProfile = {
+          ...prev,
+          warCash: nextCash,
+          unlockedAttachments: {
+            ...prev.unlockedAttachments,
+            [weaponId]: nextOwned,
+          },
+          equippedAttachments: {
+            ...prev.equippedAttachments,
+            [weaponId]: nextEquipped,
+          },
+        };
+        saveWar20Profile(next);
+        engineRef.current?.war20UpdateAttachment(weaponId, nextEquipped);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleInMatchBuySupply = useCallback(
+    (kind: 'armor' | 'ammo' | 'health', price: number) => {
+      engineRef.current?.war20BuySupply(kind, price);
+    },
+    [],
+  );
+
+  const handleInMatchBuySupport = useCallback(
+    (kind: War20SupportId, price: number) => {
+      engineRef.current?.war20BuySupport(kind, price);
+    },
+    [],
+  );
 
   const handleResume = useCallback(() => {
     const engine = engineRef.current;
@@ -253,7 +372,8 @@ export default function App() {
     soundRef.current?.playUiClick();
     setSettingsOpen(false);
     setUpgradesOpen(false);
-    setWorldMapOpen(false);
+    setWar20ShopOpen(false);
+    engine.setWar20ShopOpen(false);
     setScreen('playing');
     engine.setPaused(false);
     engine.requestPointerLock();
@@ -263,17 +383,23 @@ export default function App() {
     const engine = engineRef.current;
     soundRef.current?.playUiClick();
     soundRef.current?.stopAmbient();
-    const wasCampaign = hud?.mode === 'open_world';
-    if (wasCampaign) {
-      engine?.persistOpenWorldSave();
-    }
+    const wasWar20 = hud?.mode === 'war20';
+    engine?.setWar20ShopOpen(false);
     engine?.setPaused(true);
     setSettingsOpen(false);
     setUpgradesOpen(false);
-    setWorldMapOpen(false);
+    setWar20ShopOpen(false);
     setMatchStats(null);
-    setScreen(wasCampaign ? 'campaign_hub' : 'menu');
+    setScreen(wasWar20 ? 'war20_hub' : 'menu');
   }, [hud?.mode]);
+
+  const handleReplay = useCallback(() => {
+    if (hud?.mode === 'war20' || matchStats?.mode === 'war20') {
+      handleDeployWar20();
+    } else {
+      handleLaunchMatch();
+    }
+  }, [handleDeployWar20, handleLaunchMatch, hud?.mode, matchStats?.mode]);
 
   const handleUpdateSettings = useCallback((next: GameSettings) => {
     setSettings(next);
@@ -291,8 +417,8 @@ export default function App() {
     engineRef.current?.updateSettings(defaults);
   }, []);
 
-  const handleSelectWeapon = useCallback((id: WeaponId) => {
-    engineRef.current?.switchWeapon(id);
+  const handleSelectHotbarSlot = useCallback((slotIndex: number) => {
+    engineRef.current?.selectHotbarSlot(slotIndex);
   }, []);
 
   const handleSelectGrenade = useCallback(() => {
@@ -333,6 +459,50 @@ export default function App() {
     [career],
   );
 
+  const handleBuyNormalWeapon = useCallback(
+    (weaponId: WeaponId) => {
+      const updated = purchaseNormalWeapon(career, weaponId);
+      if (!updated) {
+        soundRef.current?.playUpgradeError();
+        return;
+      }
+      soundRef.current?.playUpgradePurchase();
+      setCareer(updated);
+    },
+    [career],
+  );
+
+  const handleBuyOrEquipNormalAttachment = useCallback(
+    (weaponId: WeaponId, slot: AttachmentSlot, attachmentId: AttachmentId) => {
+      const updated = purchaseOrEquipNormalAttachment(career, weaponId, slot, attachmentId);
+      if (!updated) {
+        soundRef.current?.playUpgradeError();
+        return;
+      }
+      soundRef.current?.playUpgradePurchase();
+      setCareer(updated);
+    },
+    [career],
+  );
+
+  const handleSetNormalLoadoutGuns = useCallback(
+    (guns: [WeaponId, WeaponId, WeaponId]) => {
+      soundRef.current?.playUiClick();
+      const updated = setNormalLoadoutGuns(career, guns);
+      setCareer(updated);
+    },
+    [career],
+  );
+
+  const handleSetNormalHotbarOrder = useCallback(
+    (order: HotbarSlotItem[]) => {
+      soundRef.current?.playUiClick();
+      const updated = setNormalHotbarOrder(career, order);
+      setCareer(updated);
+    },
+    [career],
+  );
+
   const handleClaimCommendation = useCallback(
     (commendationId: string) => {
       const updated = claimCommendationReward(career, commendationId);
@@ -345,9 +515,6 @@ export default function App() {
     },
     [career],
   );
-
-  const activeCampaignSlot =
-    campaignSlots.find((s) => s.slotId === activeCampaignSlotId) ?? null;
 
   return (
     <div className="relative w-full h-full bg-[#0A0D12] overflow-hidden">
@@ -366,12 +533,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Command Menu (Normal Mode) */}
+      {/* Main Command Menu (Combat Ops & 1v1 Duel Modes) */}
       {screen === 'menu' && (
         <MainMenu
           selectedSector={selectedSector}
           selectedMode={selectedMode}
           selectedDifficulty={selectedDifficulty}
+          selectedDuelDifficulty={selectedDuelDifficulty}
           selectedModifier={selectedModifier}
           selectedRivalId={selectedRivalId}
           duelRoundsToWin={duelRoundsToWin}
@@ -389,6 +557,10 @@ export default function App() {
             soundRef.current?.playUiClick();
             setSelectedDifficulty(diff);
           }}
+          onSelectDuelDifficulty={(diff) => {
+            soundRef.current?.playUiClick();
+            setSelectedDuelDifficulty(diff);
+          }}
           onSelectModifier={(mod) => {
             soundRef.current?.playUiClick();
             setSelectedModifier(mod);
@@ -403,10 +575,14 @@ export default function App() {
           }}
           onUpgradeWeapon={handleUpgradeWeapon}
           onUpgradeSuit={handleUpgradeSuit}
+          onBuyNormalWeapon={handleBuyNormalWeapon}
+          onBuyOrEquipNormalAttachment={handleBuyOrEquipNormalAttachment}
+          onSetNormalLoadoutGuns={handleSetNormalLoadoutGuns}
+          onSetNormalHotbarOrder={handleSetNormalHotbarOrder}
           onClaimCommendation={handleClaimCommendation}
-          onOpenCampaignHub={() => {
+          onOpenWar20Hub={() => {
             soundRef.current?.playUiClick();
-            setScreen('campaign_hub');
+            setScreen('war20_hub');
           }}
           onLaunch={handleLaunchMatch}
           onOpenSettings={() => {
@@ -416,19 +592,19 @@ export default function App() {
         />
       )}
 
-      {/* Standalone Open-World Story Campaign Hub */}
-      {screen === 'campaign_hub' && (
-        <CampaignHub
-          slots={campaignSlots}
-          defaultCallsign={settings.playerCallsign}
+      {/* Standalone 20v20 Battlefield Warfare Hub & Gun Shop */}
+      {screen === 'war20_hub' && (
+        <War20Hub
+          profile={war20Profile}
           selectedDifficulty={selectedDifficulty}
+          settings={settings}
           onSelectDifficulty={(d) => {
             soundRef.current?.playUiClick();
             setSelectedDifficulty(d);
           }}
-          onCreateSlot={handleCreateCampaignSlot}
-          onDeleteSlot={handleDeleteCampaignSlot}
-          onLaunchCampaign={handleLaunchCampaign}
+          onBuyOrEquipWeapon={handleHubBuyOrEquipWar20Weapon}
+          onBuyOrEquipAttachment={handleBuyOrEquipWar20Attachment}
+          onDeploy={handleDeployWar20}
           onBackToMenu={() => {
             soundRef.current?.playUiClick();
             setScreen('menu');
@@ -443,74 +619,62 @@ export default function App() {
           settings={settings}
           crosshairRef={crosshairRef}
           onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
-          onSelectWeapon={handleSelectWeapon}
+          onSelectHotbarSlot={handleSelectHotbarSlot}
           onSelectGrenade={handleSelectGrenade}
-          onSkipCutscene={() => engineRef.current?.skipCutscene()}
-          onOpenWorldMap={() => {
-            if (hud.openWorld) {
-              engineRef.current?.setPaused(true);
-              setScreen('paused');
-              setWorldMapOpen(true);
-            }
+          onOpenWar20Shop={() => {
+            if (hud.mode !== 'war20') return;
+            soundRef.current?.playUiClick();
+            setScreen('playing');
+            engineRef.current?.setPaused(false);
+            setWar20ShopOpen(true);
+            engineRef.current?.setWar20ShopOpen(true);
           }}
+          onBuyWar20Support={handleInMatchBuySupport}
         />
       )}
 
-      {/* City Shop Counters & Branching Story Choice Encounters */}
-      {screen === 'playing' &&
-        hud?.mode === 'open_world' &&
-        hud.openWorld &&
-        (hud.openWorld.activeChoice || hud.openWorld.activeShop) && (
-          <CityInteractionsModal
-            activeChoice={hud.openWorld.activeChoice}
-            activeShop={hud.openWorld.activeShop}
-            cash={hud.openWorld.cash}
-            ownedWeapons={hud.weapons.filter((w) => w.unlocked).map((w) => w.id)}
-            onSelectChoice={(optionId) => engineRef.current?.selectDialogueChoice(optionId)}
-            onBuyItem={(itemId) => engineRef.current?.buyShopItem(itemId)}
-            onRobShop={() => engineRef.current?.robActiveShop()}
-            onSafehouseRest={() => engineRef.current?.safehouseRest()}
-            onCloseShop={() => engineRef.current?.closeCityModal()}
+      {/* In-Match 20v20 Field Gun Shop Modal */}
+      {screen === 'playing' && hud?.mode === 'war20' && war20ShopOpen && (() => {
+        const eqId = hud.war20?.equippedWeaponId ?? war20Profile.equippedWeaponId;
+        return (
+          <War20ShopModal
+            warCash={hud.war20?.warCash ?? war20Profile.warCash}
+            unlockedWeapons={war20Profile.unlockedWeapons}
+            equippedWeaponId={eqId}
+            unlockedAttachments={getWar20UnlockedAttachments(war20Profile, eqId)}
+            equippedAttachments={getWar20EquippedAttachments(war20Profile, eqId)}
+            health={hud.health}
+            maxHealth={hud.maxHealth}
+            shield={hud.shield}
+            maxShield={hud.maxShield}
+            shopKeyLabel={formatKeyCode(settings.keybinds.shop)}
+            onBuyOrEquipWeapon={handleInMatchBuyOrEquipWar20Weapon}
+            onBuyOrEquipAttachment={handleBuyOrEquipWar20Attachment}
+            onBuySupply={handleInMatchBuySupply}
+            onBuySupport={handleInMatchBuySupport}
+            onClose={() => {
+              soundRef.current?.playUiClick();
+              setWar20ShopOpen(false);
+              engineRef.current?.setWar20ShopOpen(false);
+              engineRef.current?.requestPointerLock();
+            }}
           />
-        )}
-
-      {/* In-Game Open-World Tactical Map Modal */}
-      {worldMapOpen && hud?.openWorld && (
-        <OpenWorldMapModal
-          slot={activeCampaignSlot}
-          playerX={hud.playerX}
-          playerZ={hud.playerZ}
-          playerYaw={hud.playerYaw}
-          activeMissionId={hud.openWorld.activeMissionId}
-          onFastTravel={(regionId: OpenWorldRegionId) => {
-            engineRef.current?.openWorldFastTravel(regionId);
-            handleResume();
-          }}
-          onTrackMission={(missionId: string) => {
-            engineRef.current?.trackOpenWorldMission(missionId);
-            handleResume();
-          }}
-          onLaunchMission={(missionId: string) => {
-            engineRef.current?.launchOpenWorldMission(missionId);
-            handleResume();
-          }}
-          onSetWaypoint={(x: number, z: number, label: string) => {
-            engineRef.current?.setOpenWorldWaypoint(x, z, label);
-          }}
-          onClose={handleResume}
-        />
-      )}
+        );
+      })()}
 
       {/* Pause Overlay */}
-      {screen === 'paused' && !settingsOpen && !upgradesOpen && !worldMapOpen && (
+      {screen === 'paused' && !settingsOpen && !upgradesOpen && (
         <PauseModal
           credits={career.credits}
-          isOpenWorld={hud?.mode === 'open_world'}
+          isWar20={hud?.mode === 'war20'}
           onResume={handleResume}
-          onRestart={handleLaunchMatch}
-          onOpenWorldMap={() => {
+          onRestart={handleReplay}
+          onOpenWar20Shop={() => {
             soundRef.current?.playUiClick();
-            setWorldMapOpen(true);
+            setScreen('playing');
+            engineRef.current?.setPaused(false);
+            setWar20ShopOpen(true);
+            engineRef.current?.setWar20ShopOpen(true);
           }}
           onOpenUpgrades={() => {
             soundRef.current?.playUiClick();
@@ -524,7 +688,7 @@ export default function App() {
         />
       )}
 
-      {/* Mid-Match Field Upgrade Modal */}
+      {/* Mid-Match Field Upgrade Modal (Combat Ops) */}
       {screen === 'paused' && upgradesOpen && (
         <FieldUpgradeModal
           career={career}
@@ -554,7 +718,7 @@ export default function App() {
       {(screen === 'victory' || screen === 'gameover') && matchStats && (
         <EndMatchScreen
           stats={matchStats}
-          onReplay={handleLaunchMatch}
+          onReplay={handleReplay}
           onExitToMenu={handleExitToMenu}
         />
       )}
